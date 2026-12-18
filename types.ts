@@ -20,6 +20,15 @@ export interface GenerationParams {
 
 export type EditorElementId = 'title' | 'badge' | 'person';
 
+export type AutoTemplateId =
+  | 'finance'
+  | 'tech'
+  | 'gaming'
+  | 'food'
+  | 'education'
+  | 'lifestyle'
+  | 'general';
+
 export interface ElementTransform {
   x: number; // normalized 0..1 center X
   y: number; // normalized 0..1 center Y
@@ -44,11 +53,14 @@ export interface EditorState {
   personOutlineColor: string;
   personOutlineWidth: number;
   personShadowStrength: number; // 0..100
+  autoTemplate?: AutoTemplateId;
+  hookTarget?: { x: number; y: number };
 }
 
 export interface ThumbnailVariation {
   id: string;
   image: string;
+  variationIndex?: number;
 }
 
 export interface HistoryEntry {

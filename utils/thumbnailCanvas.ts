@@ -1,4 +1,11 @@
-import { EditorElementId, EditorState, ElementTransform, ExportFormat } from '../types';
+import {
+  AutoTemplateId,
+  EditorElementId,
+  EditorState,
+  ElementTransform,
+  ExportFormat,
+  GenerationParams,
+} from '../types';
 
 export const OVERLAY_FONT_STACK = '"Hind Siliguri", "Noto Sans Bengali", sans-serif';
 
@@ -15,12 +22,536 @@ export function getCanvasDimensions(aspectRatio: string): { width: number; heigh
   return CANVAS_DIMENSIONS[aspectRatio] || CANVAS_DIMENSIONS['16:9'];
 }
 
+export interface CompositionTemplate {
+  id: AutoTemplateId;
+  label: string;
+  personSide: 'right';
+  personX: number;
+  personY: number;
+  personBaseSize: number;
+  titleX: number;
+  titleY: number;
+  titleWithBadgeY: number;
+  badgeX: number;
+  badgeY: number;
+  hookTarget: { x: number; y: number };
+  titleColor: string;
+  outlineColor: string;
+  outlineWidth: number;
+  badgeColor: string;
+  personOutlineColor: string;
+  personShadowStrength: number;
+  bgPropsHint: string;
+  emptyZones: string[];
+}
+
+export const COMPOSITION_TEMPLATES: Record<AutoTemplateId, CompositionTemplate> = {
+  finance: {
+    id: 'finance',
+    label: 'Finance & Investing',
+    personSide: 'right',
+    personX: 0.79,
+    personY: 0.68,
+    personBaseSize: 0.78,
+    titleX: 0.29,
+    titleY: 0.52,
+    titleWithBadgeY: 0.57,
+    badgeX: 0.22,
+    badgeY: 0.17,
+    hookTarget: { x: 0.66, y: 0.44 },
+    titleColor: '#FFD400',
+    outlineColor: '#000000',
+    outlineWidth: 8,
+    badgeColor: '#16a34a',
+    personOutlineColor: '#ffffff',
+    personShadowStrength: 58,
+    bgPropsHint: 'Rising candlestick chart without labels, gold coins, upward arrow, building blocks without letters',
+    emptyZones: ['left-55-title-zone', 'right-person-foreground', 'bottom-right-duration-corner'],
+  },
+  tech: {
+    id: 'tech',
+    label: 'Tech & AI',
+    personSide: 'right',
+    personX: 0.79,
+    personY: 0.68,
+    personBaseSize: 0.78,
+    titleX: 0.29,
+    titleY: 0.51,
+    titleWithBadgeY: 0.56,
+    badgeX: 0.22,
+    badgeY: 0.16,
+    hookTarget: { x: 0.65, y: 0.45 },
+    titleColor: '#FFFFFF',
+    outlineColor: '#020617',
+    outlineWidth: 8,
+    badgeColor: '#0284c7',
+    personOutlineColor: '#ffffff',
+    personShadowStrength: 55,
+    bgPropsHint: 'Sleek smartphone/laptop light wave, glass circuit prism, camera lens',
+    emptyZones: ['left-55-title-zone', 'right-person-foreground', 'bottom-right-duration-corner'],
+  },
+  gaming: {
+    id: 'gaming',
+    label: 'Gaming & Esports',
+    personSide: 'right',
+    personX: 0.79,
+    personY: 0.68,
+    personBaseSize: 0.79,
+    titleX: 0.29,
+    titleY: 0.52,
+    titleWithBadgeY: 0.57,
+    badgeX: 0.22,
+    badgeY: 0.17,
+    hookTarget: { x: 0.66, y: 0.43 },
+    titleColor: '#FFD400',
+    outlineColor: '#090d16',
+    outlineWidth: 9,
+    badgeColor: '#7c3aed',
+    personOutlineColor: '#ffffff',
+    personShadowStrength: 62,
+    bgPropsHint: 'Wireless game controller, angled mechanical keyboard, atmospheric arena depth',
+    emptyZones: ['left-55-title-zone', 'right-person-foreground', 'bottom-right-duration-corner'],
+  },
+  food: {
+    id: 'food',
+    label: 'Cooking & Food',
+    personSide: 'right',
+    personX: 0.80,
+    personY: 0.68,
+    personBaseSize: 0.76,
+    titleX: 0.29,
+    titleY: 0.51,
+    titleWithBadgeY: 0.56,
+    badgeX: 0.22,
+    badgeY: 0.16,
+    hookTarget: { x: 0.64, y: 0.47 },
+    titleColor: '#FFFFFF',
+    outlineColor: '#1c1917',
+    outlineWidth: 8,
+    badgeColor: '#ea580c',
+    personOutlineColor: '#ffffff',
+    personShadowStrength: 55,
+    bgPropsHint: 'Steaming artisanal dish bowl, wooden chopping board with herbs, copper cookware',
+    emptyZones: ['left-55-title-zone', 'right-person-foreground', 'bottom-right-duration-corner'],
+  },
+  education: {
+    id: 'education',
+    label: 'Education & Study',
+    personSide: 'right',
+    personX: 0.79,
+    personY: 0.68,
+    personBaseSize: 0.77,
+    titleX: 0.29,
+    titleY: 0.51,
+    titleWithBadgeY: 0.56,
+    badgeX: 0.22,
+    badgeY: 0.17,
+    hookTarget: { x: 0.65, y: 0.45 },
+    titleColor: '#FFD400',
+    outlineColor: '#0f172a',
+    outlineWidth: 8,
+    badgeColor: '#0d9488',
+    personOutlineColor: '#ffffff',
+    personShadowStrength: 55,
+    bgPropsHint: 'Unmarked hardcover books, open blank notebook with pen, warm desk lamp',
+    emptyZones: ['left-55-title-zone', 'right-person-foreground', 'bottom-right-duration-corner'],
+  },
+  lifestyle: {
+    id: 'lifestyle',
+    label: 'Vlog, Travel & Health',
+    personSide: 'right',
+    personX: 0.78,
+    personY: 0.68,
+    personBaseSize: 0.78,
+    titleX: 0.29,
+    titleY: 0.51,
+    titleWithBadgeY: 0.56,
+    badgeX: 0.22,
+    badgeY: 0.16,
+    hookTarget: { x: 0.65, y: 0.45 },
+    titleColor: '#FFFFFF',
+    outlineColor: '#0f172a',
+    outlineWidth: 8,
+    badgeColor: '#16a34a',
+    personOutlineColor: '#ffffff',
+    personShadowStrength: 54,
+    bgPropsHint: 'Golden-hour scenic horizon, travel camera/ceramic mug, soft botanical foliage',
+    emptyZones: ['left-55-title-zone', 'right-person-foreground', 'bottom-right-duration-corner'],
+  },
+  general: {
+    id: 'general',
+    label: 'General, News & Business',
+    personSide: 'right',
+    personX: 0.79,
+    personY: 0.68,
+    personBaseSize: 0.78,
+    titleX: 0.29,
+    titleY: 0.52,
+    titleWithBadgeY: 0.57,
+    badgeX: 0.22,
+    badgeY: 0.17,
+    hookTarget: { x: 0.66, y: 0.45 },
+    titleColor: '#FFD400',
+    outlineColor: '#000000',
+    outlineWidth: 8,
+    badgeColor: '#16a34a',
+    personOutlineColor: '#ffffff',
+    personShadowStrength: 56,
+    bgPropsHint: 'Topic-matched concrete physical objects around edges and centre-right',
+    emptyZones: ['left-55-title-zone', 'right-person-foreground', 'bottom-right-duration-corner'],
+  },
+};
+
+const TEMPLATE_KEYWORDS: Array<{ id: AutoTemplateId; keywords: string[] }> = [
+  {
+    id: 'finance',
+    keywords: [
+      'stock',
+      'stocks',
+      'share',
+      'shares',
+      'ipo',
+      'invest',
+      'investing',
+      'investment',
+      'finance',
+      'financial',
+      'market',
+      'trading',
+      'trader',
+      'crypto',
+      'bitcoin',
+      'money',
+      'wealth',
+      'bank',
+      'banking',
+      'profit',
+      'dividend',
+      'mutual fund',
+      'forex',
+      'economy',
+      'portfolio',
+      'শেয়ার',
+      'বিনিয়োগ',
+      'টাকা',
+      'বাজার',
+      'অর্থ',
+      'লাভ',
+      'ব্যাংক',
+      'আইপিও',
+      'ট্রেডিং',
+    ],
+  },
+  {
+    id: 'tech',
+    keywords: [
+      'tech',
+      'technology',
+      'ai',
+      'artificial intelligence',
+      'software',
+      'coding',
+      'programming',
+      'developer',
+      'app',
+      'laptop',
+      'phone',
+      'smartphone',
+      'iphone',
+      'android',
+      'gadget',
+      'camera',
+      'pc',
+      'computer',
+      'robot',
+      'hardware',
+      'chip',
+      'প্রযুক্তি',
+      'মোবাইল',
+      'ফোন',
+      'ল্যাপটপ',
+      'কম্পিউটার',
+      'অ্যাপ',
+      'এআই',
+    ],
+  },
+  {
+    id: 'gaming',
+    keywords: [
+      'game',
+      'gaming',
+      'esports',
+      'fps',
+      'minecraft',
+      'gta',
+      'pubg',
+      'free fire',
+      'valorant',
+      'console',
+      'controller',
+      'গেম',
+      'গেমিং',
+    ],
+  },
+  {
+    id: 'food',
+    keywords: [
+      'food',
+      'cook',
+      'cooking',
+      'recipe',
+      'kitchen',
+      'biryani',
+      'cake',
+      'street food',
+      'restaurant',
+      'chef',
+      'খাবার',
+      'রান্না',
+      'রেসিপি',
+    ],
+  },
+  {
+    id: 'education',
+    keywords: [
+      'education',
+      'study',
+      'exam',
+      'learn',
+      'learning',
+      'tutorial',
+      'course',
+      'school',
+      'college',
+      'university',
+      'science',
+      'physics',
+      'math',
+      'history',
+      'book',
+      'books',
+      'পড়া',
+      'পরীক্ষা',
+      'শিক্ষা',
+      'বই',
+      'বিজ্ঞান',
+      'কোর্স',
+    ],
+  },
+  {
+    id: 'lifestyle',
+    keywords: [
+      'vlog',
+      'lifestyle',
+      'routine',
+      'day in the life',
+      'morning',
+      'travel',
+      'tour',
+      'trip',
+      'adventure',
+      'mountain',
+      'beach',
+      'flight',
+      'hotel',
+      'city',
+      'explore',
+      'health',
+      'fitness',
+      'workout',
+      'gym',
+      'medical',
+      'doctor',
+      'diet',
+      'nutrition',
+      'sleep',
+      'mental',
+      'yoga',
+      'weight',
+      'wellness',
+      'ভ্রমণ',
+      'ট্যুর',
+      'পাহাড়',
+      'সমুদ্র',
+      'স্বাস্থ্য',
+      'ব্যায়াম',
+      'ডাক্তার',
+      'ফিটনেস',
+      'ওজন',
+      'ভ্লগ',
+    ],
+  },
+];
+
+function matchTemplateInText(text: string | undefined): AutoTemplateId | null {
+  if (!text || typeof text !== 'string') return null;
+  const lower = text.toLowerCase();
+  for (const group of TEMPLATE_KEYWORDS) {
+    for (const kw of group.keywords) {
+      if (/^[a-z0-9\s]+$/.test(kw)) {
+        const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (new RegExp(`\\b${escaped}\\b`, 'i').test(lower)) {
+          return group.id;
+        }
+      } else if (lower.includes(kw.toLowerCase())) {
+        return group.id;
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveAutoTemplate(
+  params: Pick<GenerationParams, 'videoTitle' | 'niche' | 'customInstruction'>
+): CompositionTemplate {
+  // Semantic priority: videoTitle -> niche -> customInstruction -> general fallback
+  const id =
+    matchTemplateInText(params.videoTitle) ||
+    matchTemplateInText(params.niche) ||
+    matchTemplateInText(params.customInstruction) ||
+    'general';
+  return COMPOSITION_TEMPLATES[id];
+}
+
+export interface AutoComposeOptions {
+  hasPerson?: boolean;
+  personAspectRatio?: number; // naturalWidth / naturalHeight
+  variationIndex?: number;
+  baseEditor?: EditorState;
+}
+
+export function autoComposeEditorState(
+  params: Pick<
+    GenerationParams,
+    | 'videoTitle'
+    | 'thumbnailText'
+    | 'badgeText'
+    | 'customInstruction'
+    | 'noText'
+    | 'aspectRatio'
+    | 'strategy'
+    | 'visualHook'
+    | 'niche'
+  >,
+  options: AutoComposeOptions = {}
+): EditorState {
+  const tpl = resolveAutoTemplate(params);
+  const dims = getCanvasDimensions(params.aspectRatio);
+  const isPortrait = dims.height > dims.width;
+  const isSquare = dims.width === dims.height;
+  const hasBadge = Boolean(!params.noText && params.badgeText.trim());
+  const titleWords = params.thumbnailText.trim().split(/\s+/).filter(Boolean).length;
+  const hasPerson = Boolean(options.hasPerson);
+  const variationStep = (options.variationIndex ?? 0) % 3;
+
+  // Deterministic subtle template-consistent variation for Regenerate / 3 variations
+  const yShift = variationStep === 1 ? -0.018 : variationStep === 2 ? 0.016 : 0;
+  const xShift = variationStep === 1 ? 0.012 : variationStep === 2 ? -0.01 : 0;
+  const titleRot =
+    variationStep === 1 ? -1.5 : variationStep === 2 ? 1.5 : 0;
+
+  // Person transform: ~35-40% width on right, height capped ~62-70% for headshots, anchored bottom-right with headroom
+  let personSize = tpl.personBaseSize;
+  if (options.personAspectRatio && options.personAspectRatio > 0) {
+    // Slightly tune size if headshot is extra wide or extra tall so it lands smoothly in 35-40% width / 62-70% height
+    if (options.personAspectRatio > 1.05) {
+      personSize = Math.min(0.84, tpl.personBaseSize + 0.03);
+    } else if (options.personAspectRatio < 0.68) {
+      personSize = Math.max(0.74, tpl.personBaseSize - 0.02);
+    }
+  }
+  if (variationStep === 1) personSize = Math.min(0.84, personSize + 0.02);
+  if (variationStep === 2) personSize = Math.max(0.73, personSize - 0.02);
+
+  const personTransform: ElementTransform = isPortrait
+    ? {
+        x: Math.min(0.68, Math.max(0.45, 0.56 + xShift)),
+        y: 0.72,
+        size: Math.max(0.70, personSize - 0.03),
+        rotation: 0,
+      }
+    : {
+        x: Math.min(0.83, Math.max(0.75, tpl.personX + xShift)),
+        y: tpl.personY,
+        size: Number(personSize.toFixed(2)),
+        rotation: 0,
+      };
+
+  // Title transform: left zone (or upper third on 9:16 portrait), clear of person & 5% safe guides
+  const baseTitleY = hasBadge ? tpl.titleWithBadgeY : tpl.titleY;
+  const titleScaleByLength =
+    titleWords <= 3 ? 1.06 : titleWords <= 5 ? 1.0 : titleWords <= 8 ? 0.94 : 0.88;
+
+  const titleTransform: ElementTransform = isPortrait
+    ? {
+        x: 0.5,
+        y: hasBadge ? 0.28 + yShift : 0.22 + yShift,
+        size: Number(titleScaleByLength.toFixed(2)),
+        rotation: titleRot,
+      }
+    : {
+        x: hasPerson ? tpl.titleX : isSquare ? 0.34 : 0.31,
+        y: Math.min(0.64, Math.max(0.36, baseTitleY + yShift)),
+        size: Number(titleScaleByLength.toFixed(2)),
+        rotation: titleRot,
+      };
+
+  // Badge transform: upper-left (or top-center on portrait), clear of title & bottom-right duration corner
+  const badgeTransform: ElementTransform = isPortrait
+    ? {
+        x: 0.5,
+        y: 0.10,
+        size: 0.96,
+        rotation: 0,
+      }
+    : {
+        x: tpl.badgeX,
+        y: Math.max(0.11, Math.min(0.24, tpl.badgeY + yShift * 0.5)),
+        size: 0.96,
+        rotation: 0,
+      };
+
+  // Hook target inside 5% safe guides & clear of bottom-right YouTube duration corner
+  const hookTarget = isPortrait
+    ? { x: 0.56, y: 0.58 }
+    : {
+        x: Math.min(0.84, Math.max(0.56, tpl.hookTarget.x + xShift)),
+        y: Math.min(0.66, Math.max(0.26, tpl.hookTarget.y + yShift)),
+      };
+
+  // FOMO strategy gets a crisp urgency accent if template uses neutral white badge
+  const badgeColor =
+    params.strategy === 'fomo' && tpl.id === 'general' ? '#dc2626' : tpl.badgeColor;
+
+  const base = options.baseEditor;
+  return {
+    selectedElement: base?.selectedElement || 'title',
+    title: titleTransform,
+    badge: badgeTransform,
+    person: personTransform,
+    titleColor: tpl.titleColor,
+    outlineColor: tpl.outlineColor,
+    outlineWidth: tpl.outlineWidth,
+    badgeColor,
+    bgBlur: base?.bgBlur ?? 0,
+    bgBrightness: base?.bgBrightness ?? 100,
+    bgFit: base?.bgFit ?? 'fill',
+    showSafeGuides: base?.showSafeGuides ?? true,
+    personCutoutEnabled: base?.personCutoutEnabled ?? true,
+    personOutlineColor: tpl.personOutlineColor,
+    personOutlineWidth: base?.personOutlineWidth ?? 4,
+    personShadowStrength: tpl.personShadowStrength,
+    autoTemplate: tpl.id,
+    hookTarget,
+  };
+}
+
 export function createDefaultEditorState(): EditorState {
   return {
     selectedElement: 'title',
-    title: { x: 0.30, y: 0.54, size: 1.0, rotation: 0 },
-    badge: { x: 0.22, y: 0.20, size: 1.0, rotation: 0 },
-    person: { x: 0.77, y: 0.62, size: 1.0, rotation: 0 },
+    title: { x: 0.29, y: 0.52, size: 1.0, rotation: 0 },
+    badge: { x: 0.22, y: 0.17, size: 0.96, rotation: 0 },
+    person: { x: 0.79, y: 0.68, size: 0.78, rotation: 0 },
     titleColor: '#FFD400',
     outlineColor: '#000000',
     outlineWidth: 8,
@@ -32,7 +563,9 @@ export function createDefaultEditorState(): EditorState {
     personCutoutEnabled: true,
     personOutlineColor: '#ffffff',
     personOutlineWidth: 4,
-    personShadowStrength: 55,
+    personShadowStrength: 56,
+    autoTemplate: 'general',
+    hookTarget: { x: 0.66, y: 0.45 },
   };
 }
 
@@ -61,6 +594,8 @@ export interface ElementBox {
 export interface RenderResult {
   boxes: ElementBox[];
   isTextTooSmall: boolean;
+  contrastAdjusted: boolean;
+  clutterTrimmedHook: boolean;
 }
 
 function getRotatedBounds(w: number, h: number, rotationDeg: number): { bw: number; bh: number } {
@@ -78,17 +613,44 @@ function clampCenter(
   boxW: number,
   boxH: number,
   canvasW: number,
-  canvasH: number
+  canvasH: number,
+  minPadRatio = 0
 ): { cx: number; cy: number } {
   const { bw, bh } = getRotatedBounds(boxW, boxH, transform.rotation);
-  const halfW = Math.min(canvasW / 2, bw / 2);
-  const halfH = Math.min(canvasH / 2, bh / 2);
+  const padX = canvasW * minPadRatio;
+  const padY = canvasH * minPadRatio;
+  const halfW = Math.min(canvasW / 2, bw / 2 + padX);
+  const halfH = Math.min(canvasH / 2, bh / 2 + padY);
   const rawCx = transform.x * canvasW;
   const rawCy = transform.y * canvasH;
   return {
     cx: Math.max(halfW, Math.min(canvasW - halfW, rawCx)),
     cy: Math.max(halfH, Math.min(canvasH - halfH, rawCy)),
   };
+}
+
+function keepOutOfDurationCorner(
+  cx: number,
+  cy: number,
+  boxW: number,
+  boxH: number,
+  rotationDeg: number,
+  canvasW: number,
+  canvasH: number
+): { cx: number; cy: number } {
+  // YouTube duration badge occupies roughly bottom-right x >= 78%, y >= 80%
+  const { bw, bh } = getRotatedBounds(boxW, boxH, rotationDeg);
+  const safeMinY = canvasH * 0.05 + bh / 2;
+  const durationLeft = canvasW * 0.78;
+  const durationTop = canvasH * 0.80;
+  const rightEdge = cx + bw / 2;
+  const bottomEdge = cy + bh / 2;
+
+  if (rightEdge > durationLeft && bottomEdge > durationTop) {
+    const liftedY = Math.max(safeMinY, durationTop - bh / 2 - 4);
+    return { cx, cy: liftedY };
+  }
+  return { cx, cy };
 }
 
 function splitGraphemes(text: string): string[] {
@@ -159,33 +721,65 @@ function fitTitleLayout(
   text: string,
   sizeMultiplier: number,
   canvasW: number,
-  canvasH: number
+  canvasH: number,
+  hasPerson: boolean
 ) {
-  const safeW = canvasW * 0.90;
-  const safeH = canvasH * 0.86;
-  const baseBlockRatio = canvasW >= canvasH ? 0.52 : 0.84;
+  const safeW = canvasW * 0.90; // stays inside 5% left + 5% right safe guides
+  const safeH = canvasH * 0.84; // stays inside 5% top + bottom + duration margin
+  const isPortrait = canvasH > canvasW;
+
+  // Keep title comfortably inside the left zone when a person is on the right
+  const baseBlockRatio = isPortrait ? 0.84 : hasPerson ? 0.48 : 0.54;
   const targetMaxWidth = Math.min(
     safeW,
-    canvasW * baseBlockRatio * Math.max(0.85, Math.min(1.45, sizeMultiplier))
+    canvasW * baseBlockRatio * Math.max(0.82, Math.min(1.4, sizeMultiplier))
   );
 
-  const maxFontSize = Math.round(Math.min(canvasW, canvasH) * 0.125 * sizeMultiplier);
-  let fontSize = Math.max(20, maxFontSize);
+  const wordCount = text.trim().split(/\s+/).filter(Boolean).length;
+  const charCount = splitGraphemes(text.trim()).length;
+  const lengthScale =
+    wordCount <= 3 && charCount <= 18
+      ? 0.142
+      : wordCount <= 5 && charCount <= 30
+        ? 0.125
+        : wordCount <= 8
+          ? 0.105
+          : 0.088;
+
+  const maxFontSize = Math.round(Math.min(canvasW, canvasH) * lengthScale * sizeMultiplier);
+  let fontSize = Math.max(24, maxFontSize);
   let lines: string[] = [text];
   let maxLineWidth = 0;
-  let lineHeight = fontSize * 1.18;
+  let lineHeight = fontSize * 1.15;
 
-  while (fontSize >= 18) {
+  // Target <= 3 lines first down to 24px, then allow wrapping further only if needed
+  while (fontSize >= 24) {
     ctx.font = `700 ${fontSize}px ${OVERLAY_FONT_STACK}`;
     const wrapped = wrapLines(ctx, text, targetMaxWidth);
     lines = wrapped.lines;
     maxLineWidth = wrapped.maxLineWidth;
-    lineHeight = fontSize * 1.18;
+    lineHeight = fontSize * 1.15;
     const totalH = lines.length * lineHeight;
-    if (maxLineWidth <= safeW && totalH <= safeH) {
+    if (lines.length <= 3 && maxLineWidth <= targetMaxWidth && maxLineWidth <= safeW && totalH <= safeH) {
       break;
     }
     fontSize -= 2;
+  }
+
+  if (fontSize < 24) {
+    fontSize = 24;
+    while (fontSize >= 18) {
+      ctx.font = `700 ${fontSize}px ${OVERLAY_FONT_STACK}`;
+      const wrapped = wrapLines(ctx, text, targetMaxWidth);
+      lines = wrapped.lines;
+      maxLineWidth = wrapped.maxLineWidth;
+      lineHeight = fontSize * 1.15;
+      const totalH = lines.length * lineHeight;
+      if (maxLineWidth <= safeW && totalH <= safeH) {
+        break;
+      }
+      fontSize -= 2;
+    }
   }
 
   const paddingX = 16;
@@ -202,6 +796,71 @@ function fitTitleLayout(
     boxH,
     isTextTooSmall: fontSize < minReadableSize,
   };
+}
+
+function hexToRelativeLuminance(hex: string): number {
+  const cleaned = hex.replace('#', '').trim();
+  const normalized =
+    cleaned.length === 3
+      ? cleaned
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : cleaned;
+  if (!/^[0-9a-fA-F]{6}$/.test(normalized)) return 0.85;
+  const r = parseInt(normalized.slice(0, 2), 16) / 255;
+  const g = parseInt(normalized.slice(2, 4), 16) / 255;
+  const b = parseInt(normalized.slice(4, 6), 16) / 255;
+  const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+interface ZoneLuminanceSample {
+  avgLum: number;
+  p85Lum: number;
+}
+
+function sampleZoneLuminance(
+  ctx: CanvasRenderingContext2D,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  canvasW: number,
+  canvasH: number
+): ZoneLuminanceSample | null {
+  try {
+    const x = Math.max(0, Math.min(canvasW - 2, Math.round(rx)));
+    const y = Math.max(0, Math.min(canvasH - 2, Math.round(ry)));
+    const w = Math.max(2, Math.min(canvasW - x, Math.round(rw)));
+    const h = Math.max(2, Math.min(canvasH - y, Math.round(rh)));
+    const data = ctx.getImageData(x, y, w, h).data;
+    const cols = 10;
+    const rows = 6;
+    const lums: number[] = [];
+
+    for (let r = 0; r < rows; r++) {
+      const py = Math.min(h - 1, Math.floor(((r + 0.5) / rows) * h));
+      for (let c = 0; c < cols; c++) {
+        const px = Math.min(w - 1, Math.floor(((c + 0.5) / cols) * w));
+        const idx = (py * w + px) * 4;
+        const lum =
+          (0.2126 * data[idx] + 0.7152 * data[idx + 1] + 0.0722 * data[idx + 2]) / 255;
+        lums.push(lum);
+      }
+    }
+
+    if (lums.length === 0) return null;
+    lums.sort((a, b) => a - b);
+    const sum = lums.reduce((acc, v) => acc + v, 0);
+    const p85Idx = Math.min(lums.length - 1, Math.floor(lums.length * 0.85));
+    return {
+      avgLum: sum / lums.length,
+      p85Lum: lums[p85Idx],
+    };
+  } catch {
+    return null;
+  }
 }
 
 function drawRoundedRectPath(
@@ -230,18 +889,25 @@ function drawVisualHook(
   ctx: CanvasRenderingContext2D,
   hook: string | undefined,
   canvasW: number,
-  canvasH: number
+  canvasH: number,
+  hookTarget?: { x: number; y: number }
 ) {
   if (!hook || hook === 'none') return;
 
+  // Enforce 5% safe zone & keep bottom-right YouTube duration corner clear (x>0.78, y>0.78)
+  const rawTx = hookTarget?.x ?? 0.66;
+  const rawTy = hookTarget?.y ?? 0.45;
+  const tx = Math.max(0.12, Math.min(0.86, rawTx));
+  const ty = Math.max(0.12, Math.min(tx > 0.74 ? 0.72 : 0.76, rawTy));
+
   if (hook === 'glow') {
     ctx.save();
-    const gx = canvasW * 0.75;
-    const gy = canvasH * 0.52;
-    const radius = Math.min(canvasW, canvasH) * 0.45;
+    const gx = canvasW * Math.min(0.82, tx + 0.08);
+    const gy = canvasH * Math.min(0.68, ty + 0.04);
+    const radius = Math.min(canvasW, canvasH) * 0.42;
     const grad = ctx.createRadialGradient(gx, gy, radius * 0.08, gx, gy, radius);
-    grad.addColorStop(0, 'rgba(250, 204, 21, 0.42)');
-    grad.addColorStop(0.5, 'rgba(22, 163, 74, 0.22)');
+    grad.addColorStop(0, 'rgba(250, 204, 21, 0.38)');
+    grad.addColorStop(0.5, 'rgba(22, 163, 74, 0.20)');
     grad.addColorStop(1, 'rgba(22, 163, 74, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvasW, canvasH);
@@ -251,23 +917,27 @@ function drawVisualHook(
 
   if (hook === 'circle') {
     ctx.save();
-    const cx = canvasW * 0.75;
-    const cy = canvasH * 0.48;
-    const rx = Math.min(canvasW, canvasH) * 0.23;
+    const cx = canvasW * Math.min(0.80, tx + 0.05);
+    const cy = canvasH * Math.min(0.62, ty);
+    const rx = Math.min(canvasW, canvasH) * 0.19;
     const ry = rx * 0.92;
+    // Clamp circle inside 5% safe guides & clear of bottom-right duration corner
+    const clampedCx = Math.max(canvasW * 0.06 + rx, Math.min(canvasW * 0.93 - rx, cx));
+    const clampedCy = Math.max(canvasH * 0.06 + ry, Math.min(canvasH * 0.78 - ry, cy));
+
     ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
     ctx.shadowBlur = 12;
-    ctx.lineWidth = Math.max(6, Math.round(Math.min(canvasW, canvasH) * 0.012));
+    ctx.lineWidth = Math.max(6, Math.round(Math.min(canvasW, canvasH) * 0.011));
     ctx.strokeStyle = '#ef4444';
     ctx.beginPath();
-    ctx.ellipse(cx, cy, rx, ry, -0.08, 0, Math.PI * 2);
+    ctx.ellipse(clampedCx, clampedCy, rx, ry, -0.08, 0, Math.PI * 2);
     ctx.stroke();
 
     ctx.shadowBlur = 0;
     ctx.lineWidth = Math.max(2, Math.round(Math.min(canvasW, canvasH) * 0.004));
     ctx.strokeStyle = '#facc15';
     ctx.beginPath();
-    ctx.ellipse(cx, cy, rx + 5, ry + 5, -0.08, 0, Math.PI * 2);
+    ctx.ellipse(clampedCx, clampedCy, rx + 5, ry + 5, -0.08, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
     return;
@@ -276,36 +946,37 @@ function drawVisualHook(
   if (hook === 'arrow') {
     ctx.save();
     const scale = Math.min(canvasW, canvasH) / 720;
-    const startX = canvasW * 0.46;
-    const startY = canvasH * 0.68;
-    const endX = canvasW * 0.64;
-    const endY = canvasH * 0.46;
+    const isPortrait = canvasH > canvasW;
+    const startX = canvasW * (isPortrait ? 0.36 : 0.46);
+    const startY = canvasH * (isPortrait ? 0.42 : 0.66);
+    const endX = canvasW * Math.min(0.84, tx);
+    const endY = canvasH * Math.min(0.68, ty);
+    const ctrlX = (startX + endX) / 2;
+    const ctrlY = Math.min(startY, endY) - 24 * scale;
 
     ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
     ctx.shadowBlur = 12 * scale;
     ctx.shadowOffsetY = 4 * scale;
 
-    // Curved thick shaft
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 22 * scale;
+    ctx.lineWidth = 20 * scale;
     ctx.beginPath();
     ctx.moveTo(startX, startY);
-    ctx.quadraticCurveTo(canvasW * 0.52, canvasH * 0.5, endX - 18 * scale, endY + 12 * scale);
+    ctx.quadraticCurveTo(ctrlX, ctrlY, endX - 16 * scale, endY + 10 * scale);
     ctx.stroke();
 
     ctx.shadowBlur = 0;
     ctx.strokeStyle = '#ef4444';
-    ctx.lineWidth = 14 * scale;
+    ctx.lineWidth = 12 * scale;
     ctx.beginPath();
     ctx.moveTo(startX, startY);
-    ctx.quadraticCurveTo(canvasW * 0.52, canvasH * 0.5, endX - 18 * scale, endY + 12 * scale);
+    ctx.quadraticCurveTo(ctrlX, ctrlY, endX - 16 * scale, endY + 10 * scale);
     ctx.stroke();
 
-    // Arrowhead
-    const angle = Math.atan2(endY - canvasH * 0.5, endX - canvasW * 0.52);
-    const headLen = 38 * scale;
+    const angle = Math.atan2(endY - ctrlY, endX - ctrlX);
+    const headLen = 34 * scale;
     ctx.translate(endX, endY);
     ctx.rotate(angle);
     ctx.beginPath();
@@ -314,7 +985,7 @@ function drawVisualHook(
     ctx.lineTo(-headLen * 0.72, 0);
     ctx.lineTo(-headLen, headLen * 0.62);
     ctx.closePath();
-    ctx.lineWidth = 6 * scale;
+    ctx.lineWidth = 5 * scale;
     ctx.strokeStyle = '#ffffff';
     ctx.stroke();
     ctx.fillStyle = '#ef4444';
@@ -394,8 +1065,15 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
   if (canvas.width !== canvasW) canvas.width = canvasW;
   if (canvas.height !== canvasH) canvas.height = canvasH;
 
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return { boxes: [], isTextTooSmall: false };
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    return {
+      boxes: [],
+      isTextTooSmall: false,
+      contrastAdjusted: false,
+      clutterTrimmedHook: false,
+    };
+  }
 
   ctx.clearRect(0, 0, canvasW, canvasH);
   const boxes: ElementBox[] = [];
@@ -463,17 +1141,112 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
   }
   ctx.restore();
 
-  // Always reset filter before foreground elements
+  // Always reset filter before foreground elements & contrast sampling
   ctx.filter = 'none';
 
-  // 2. Visual Hook layer (glow behind person; arrow/circle cleanly on canvas)
-  if (visualHook === 'glow') {
-    drawVisualHook(ctx, visualHook, canvasW, canvasH);
+  // Determine foreground elements & enforce clutter limit (max 3 foreground elements total)
+  const hasPerson = Boolean(personImage && personImage.naturalWidth > 0 && personImage.naturalHeight > 0);
+  const cleanTitle = titleText.trim();
+  const cleanBadge = badgeText.trim();
+  const hasTitle = Boolean(!noText && cleanTitle);
+  const hasBadge = Boolean(!noText && cleanBadge);
+  const wantsHook = Boolean(visualHook && visualHook !== 'none');
+
+  const baseForegroundSlots = (hasPerson ? 1 : 0) + (hasTitle ? 1 : 0);
+  const remainingSlots = Math.max(0, 3 - baseForegroundSlots);
+  const showBadge = hasBadge && remainingSlots > 0;
+  const remainingAfterBadge = remainingSlots - (showBadge ? 1 : 0);
+  const showHook = wantsHook && remainingAfterBadge > 0;
+  const clutterTrimmedHook = wantsHook && !showHook;
+
+  // Automatic contrast & luminance check on background (WYSIWYG preview + export)
+  const isPortrait = canvasH > canvasW;
+  let contrastAdjusted = false;
+  let effectiveOutlineWidth = editor.outlineWidth;
+  let titleShadowAlpha = 0.58;
+  let minPersonShadow = 0;
+
+  if (hasTitle || showBadge) {
+    const sampleX = Math.max(0, editor.title.x * canvasW - canvasW * 0.24);
+    const sampleY = Math.max(0, editor.title.y * canvasH - canvasH * 0.22);
+    const sampleW = canvasW * (isPortrait ? 0.84 : 0.48);
+    const sampleH = canvasH * 0.44;
+    const titleZoneLum = sampleZoneLuminance(
+      ctx,
+      sampleX,
+      sampleY,
+      sampleW,
+      sampleH,
+      canvasW,
+      canvasH
+    );
+
+    if (titleZoneLum) {
+      const textLum = hexToRelativeLuminance(editor.titleColor);
+      const contrastRatio =
+        (Math.max(textLum, titleZoneLum.p85Lum) + 0.05) /
+        (Math.min(textLum, titleZoneLum.p85Lum) + 0.05);
+
+      const isAlreadyDark = titleZoneLum.avgLum < 0.19 && titleZoneLum.p85Lum < 0.28 && contrastRatio >= 5.0;
+
+      if (!isAlreadyDark && (titleZoneLum.p85Lum > 0.30 || titleZoneLum.avgLum > 0.25 || contrastRatio < 4.5)) {
+        contrastAdjusted = true;
+        const need = Math.max(
+          0,
+          Math.min(1, (titleZoneLum.p85Lum - 0.24) / 0.58)
+        );
+        const scrimAlpha = Number((0.26 + need * 0.38).toFixed(2));
+
+        ctx.save();
+        if (isPortrait) {
+          const topGrad = ctx.createLinearGradient(0, 0, 0, canvasH * 0.55);
+          topGrad.addColorStop(0, `rgba(6, 10, 18, ${scrimAlpha})`);
+          topGrad.addColorStop(0.68, `rgba(6, 10, 18, ${(scrimAlpha * 0.55).toFixed(2)})`);
+          topGrad.addColorStop(1, 'rgba(6, 10, 18, 0)');
+          ctx.fillStyle = topGrad;
+          ctx.fillRect(0, 0, canvasW, canvasH * 0.55);
+        } else {
+          const leftGrad = ctx.createLinearGradient(0, 0, canvasW * 0.66, 0);
+          leftGrad.addColorStop(0, `rgba(6, 10, 18, ${scrimAlpha})`);
+          leftGrad.addColorStop(0.62, `rgba(6, 10, 18, ${(scrimAlpha * 0.62).toFixed(2)})`);
+          leftGrad.addColorStop(1, 'rgba(6, 10, 18, 0)');
+          ctx.fillStyle = leftGrad;
+          ctx.fillRect(0, 0, canvasW * 0.68, canvasH);
+        }
+        ctx.restore();
+
+        if (titleZoneLum.p85Lum > 0.44 || contrastRatio < 3.2) {
+          effectiveOutlineWidth = Math.max(editor.outlineWidth, 9);
+          titleShadowAlpha = 0.78;
+        }
+      }
+    }
+  }
+
+  if (hasPerson) {
+    const personZoneLum = sampleZoneLuminance(
+      ctx,
+      (editor.person.x - 0.18) * canvasW,
+      (editor.person.y - 0.30) * canvasH,
+      canvasW * 0.36,
+      canvasH * 0.60,
+      canvasW,
+      canvasH
+    );
+    if (personZoneLum && personZoneLum.avgLum > 0.46) {
+      contrastAdjusted = true;
+      minPersonShadow = 0.65;
+    }
+  }
+
+  // 2. Visual Hook layer (glow behind person; arrow/circle above person, behind text)
+  if (showHook && visualHook === 'glow') {
+    drawVisualHook(ctx, visualHook, canvasW, canvasH, editor.hookTarget);
   }
 
   // 3. Person / Subject image layer (transparent cutout or explicit framed fallback)
-  if (personImage && personImage.naturalWidth > 0 && personImage.naturalHeight > 0) {
-    const maxBoxW = canvasW * (personIsCutout ? 0.42 : 0.38) * editor.person.size;
+  if (hasPerson && personImage) {
+    const maxBoxW = canvasW * (personIsCutout ? 0.50 : 0.42) * editor.person.size;
     const maxBoxH = canvasH * (personIsCutout ? 0.86 : 0.74) * editor.person.size;
     const imgScale = Math.min(
       maxBoxW / personImage.naturalWidth,
@@ -483,14 +1256,16 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
     const drawH = Math.min(canvasH * 0.94, personImage.naturalHeight * imgScale);
 
     const { cx, cy } = clampCenter(editor.person, drawW, drawH, canvasW, canvasH);
-    const shadowAlpha = Math.max(0, Math.min(1, editor.personShadowStrength / 100));
+    const shadowAlpha = Math.max(
+      minPersonShadow,
+      Math.max(0, Math.min(1, editor.personShadowStrength / 100))
+    );
 
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate((editor.person.rotation * Math.PI) / 180);
 
     if (personIsCutout) {
-      // Outline / glow around transparent silhouette
       drawCutoutOutline(
         ctx,
         personImage,
@@ -500,7 +1275,6 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
         editor.personOutlineWidth
       );
 
-      // Soft drop shadow on person silhouette
       if (shadowAlpha > 0.01) {
         ctx.shadowColor = `rgba(0, 0, 0, ${(0.55 * shadowAlpha).toFixed(2)})`;
         ctx.shadowBlur = Math.round(28 * shadowAlpha);
@@ -509,7 +1283,6 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
       }
       ctx.drawImage(personImage, -drawW / 2, -drawH / 2, drawW, drawH);
     } else {
-      // Explicit framed fallback / cutout disabled
       if (shadowAlpha > 0.01) {
         ctx.shadowColor = `rgba(0, 0, 0, ${(0.5 * shadowAlpha).toFixed(2)})`;
         ctx.shadowBlur = Math.round(24 * shadowAlpha);
@@ -552,15 +1325,14 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
   }
 
   // Visual Hook arrow/circle above background/person, behind text overlays
-  if (visualHook && visualHook !== 'glow' && visualHook !== 'none') {
-    drawVisualHook(ctx, visualHook, canvasW, canvasH);
+  if (showHook && visualHook && visualHook !== 'glow' && visualHook !== 'none') {
+    drawVisualHook(ctx, visualHook, canvasW, canvasH, editor.hookTarget);
   }
 
   // 4. Badge overlay layer
-  const cleanBadge = badgeText.trim();
-  if (!noText && cleanBadge) {
+  if (showBadge) {
     const safeW = canvasW * 0.90;
-    let badgeFontSize = Math.round(Math.min(canvasW, canvasH) * 0.045 * editor.badge.size);
+    let badgeFontSize = Math.round(Math.min(canvasW, canvasH) * 0.044 * editor.badge.size);
     badgeFontSize = Math.max(14, badgeFontSize);
 
     ctx.save();
@@ -575,7 +1347,16 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
     }
     const pillW = Math.min(safeW, textW + padX * 2);
     const pillH = badgeFontSize + padY * 2;
-    const { cx, cy } = clampCenter(editor.badge, pillW, pillH, canvasW, canvasH);
+    const clampedBadge = clampCenter(editor.badge, pillW, pillH, canvasW, canvasH, 0.05);
+    const { cx, cy } = keepOutOfDurationCorner(
+      clampedBadge.cx,
+      clampedBadge.cy,
+      pillW,
+      pillH,
+      editor.badge.rotation,
+      canvasW,
+      canvasH
+    );
 
     ctx.translate(cx, cy);
     ctx.rotate((editor.badge.rotation * Math.PI) / 180);
@@ -608,12 +1389,34 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
 
   // 5. Title overlay layer
   let isTextTooSmall = false;
-  const cleanTitle = titleText.trim();
-  if (!noText && cleanTitle) {
+  if (hasTitle) {
     ctx.save();
-    const layout = fitTitleLayout(ctx, cleanTitle, editor.title.size, canvasW, canvasH);
+    const layout = fitTitleLayout(
+      ctx,
+      cleanTitle,
+      editor.title.size,
+      canvasW,
+      canvasH,
+      hasPerson
+    );
     isTextTooSmall = layout.isTextTooSmall;
-    const { cx, cy } = clampCenter(editor.title, layout.boxW, layout.boxH, canvasW, canvasH);
+    const clampedTitle = clampCenter(
+      editor.title,
+      layout.boxW,
+      layout.boxH,
+      canvasW,
+      canvasH,
+      0.05
+    );
+    const { cx, cy } = keepOutOfDurationCorner(
+      clampedTitle.cx,
+      clampedTitle.cy,
+      layout.boxW,
+      layout.boxH,
+      editor.title.rotation,
+      canvasW,
+      canvasH
+    );
 
     ctx.translate(cx, cy);
     ctx.rotate((editor.title.rotation * Math.PI) / 180);
@@ -631,13 +1434,13 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
       const line = layout.lines[i];
       const ly = startY + i * layout.lineHeight;
 
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-      ctx.shadowBlur = 12;
+      ctx.shadowColor = `rgba(0, 0, 0, ${titleShadowAlpha})`;
+      ctx.shadowBlur = 14;
       ctx.shadowOffsetY = 4;
 
-      if (editor.outlineWidth > 0) {
+      if (effectiveOutlineWidth > 0) {
         ctx.strokeStyle = editor.outlineColor;
-        ctx.lineWidth = editor.outlineWidth * 2;
+        ctx.lineWidth = effectiveOutlineWidth * 2;
         ctx.strokeText(line, 0, ly);
       }
 
@@ -659,7 +1462,7 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
     });
   }
 
-  return { boxes, isTextTooSmall };
+  return { boxes, isTextTooSmall, contrastAdjusted, clutterTrimmedHook };
 }
 
 export function hitTestElement(

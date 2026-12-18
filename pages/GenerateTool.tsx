@@ -40,6 +40,7 @@ import {
   ThumbnailVariation,
 } from '../types';
 import {
+  autoComposeEditorState,
   createDefaultEditorState,
   ElementBox,
   ensureOverlayFontsLoaded,
@@ -125,6 +126,10 @@ const GenerateTool: React.FC = () => {
   const referencePhotoRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<EditorState>(editor);
   editorRef.current = editor;
+  const hasManualOverridesRef = useRef(false);
+  const variationSeedRef = useRef(0);
+  const paramsRef = useRef(params);
+  paramsRef.current = params;
   const cutoutRequestIdRef = useRef(0);
   const sliderCoalesceRef = useRef<{ key: string; timer: number | null }>({
     key: '',
@@ -231,6 +236,46 @@ const GenerateTool: React.FC = () => {
     redrawCanvas();
   }, [redrawCanvas]);
 
+  const computeAutoLayout = useCallback(
+    (variationIndex = variationSeedRef.current, hasPersonOverride?: boolean, personAspectOverride?: number) => {
+      const p = paramsRef.current;
+      const hasPerson = hasPersonOverride ?? Boolean(activePersonSrc);
+      const personAspect =
+        personAspectOverride ??
+        (personImgElement && personImgElement.naturalHeight > 0
+          ? personImgElement.naturalWidth / personImgElement.naturalHeight
+          : undefined);
+      return autoComposeEditorState(p, {
+        hasPerson,
+        personAspectRatio: personAspect,
+        variationIndex,
+        baseEditor: editorRef.current,
+      });
+    },
+    [activePersonSrc, personImgElement]
+  );
+
+  // Automatically re-compose layout when relevant form fields or person cutout change,
+  // unless user has manually overridden editor controls (or restored saved history)
+  useEffect(() => {
+    if (hasManualOverridesRef.current) return;
+    const next = computeAutoLayout(variationSeedRef.current);
+    setEditor(next);
+  }, [
+    params.videoTitle,
+    params.thumbnailText,
+    params.badgeText,
+    params.customInstruction,
+    params.noText,
+    params.aspectRatio,
+    params.strategy,
+    params.visualHook,
+    params.niche,
+    activePersonSrc,
+    personImgElement,
+    computeAutoLayout,
+  ]);
+
   const clearCoalesce = useCallback(() => {
     sliderCoalesceRef.current.key = '';
     if (sliderCoalesceRef.current.timer !== null) {
@@ -304,6 +349,7 @@ const GenerateTool: React.FC = () => {
       coalesceKey?: string
     ) => {
       if (coalesceKey) {
+        hasManualOverridesRef.current = true;
         if (sliderCoalesceRef.current.key !== coalesceKey) {
           setUndoStack((stack) => [...stack.slice(-39), editorRef.current]);
           setRedoStack([]);
@@ -317,6 +363,7 @@ const GenerateTool: React.FC = () => {
           sliderCoalesceRef.current.timer = null;
         }, 400);
       } else if (recordUndo) {
+        hasManualOverridesRef.current = true;
         clearCoalesce();
         setUndoStack((stack) => [...stack.slice(-39), editorRef.current]);
         setRedoStack([]);
@@ -369,7 +416,9 @@ const GenerateTool: React.FC = () => {
 
   const handleResetLayout = () => {
     pushUndoSnapshot();
-    setEditor(createDefaultEditorState());
+    hasManualOverridesRef.current = false;
+    variationSeedRef.current = 0;
+    setEditor(computeAutoLayout(0));
   };
 
   // Run client-side background removal for uploaded person photo
@@ -388,14 +437,41 @@ const GenerateTool: React.FC = () => {
         }
       });
       if (cutoutRequestIdRef.current !== reqId) return;
+
+      const cutoutAspect = await new Promise<number | undefined>((resolve) => {
+        const probe = new Image();
+        probe.onload = () =>
+          resolve(probe.naturalHeight > 0 ? probe.naturalWidth / probe.naturalHeight : undefined);
+        probe.onerror = () => resolve(undefined);
+        probe.src = cutoutDataUrl;
+      });
+      if (cutoutRequestIdRef.current !== reqId) return;
+
       setPersonCutoutPhoto(cutoutDataUrl);
       setPersonCutoutStatus('ready');
       setPersonCutoutProgress(null);
-      setEditor((prev) => ({
-        ...prev,
-        selectedElement: 'person',
-        personCutoutEnabled: true,
-      }));
+
+      const autoForPerson = autoComposeEditorState(paramsRef.current, {
+        hasPerson: true,
+        personAspectRatio: cutoutAspect,
+        variationIndex: variationSeedRef.current,
+        baseEditor: editorRef.current,
+      });
+
+      setEditor((prev) =>
+        hasManualOverridesRef.current
+          ? {
+              ...prev,
+              selectedElement: 'person',
+              personCutoutEnabled: true,
+              person: autoForPerson.person,
+            }
+          : {
+              ...autoForPerson,
+              selectedElement: 'person',
+              personCutoutEnabled: true,
+            }
+      );
     } catch (err: any) {
       if (cutoutRequestIdRef.current !== reqId) return;
       setPersonCutoutStatus('error');
@@ -474,6 +550,7 @@ const GenerateTool: React.FC = () => {
     const clampedCx = Math.max(halfW, Math.min(canvasDims.width - halfW, rawCx));
     const clampedCy = Math.max(halfH, Math.min(canvasDims.height - halfH, rawCy));
 
+    hasManualOverridesRef.current = true;
     setEditor((prev) => ({
       ...prev,
       [drag.elementId]: {
@@ -550,7 +627,8 @@ const GenerateTool: React.FC = () => {
   };
 
   const saveResultToHistory = useCallback(
-    async (bgDataUrl: string) => {
+    async (bgDataUrl: string, editorOverride?: EditorState) => {
+      const effectiveEditor = editorOverride ?? editorRef.current;
       try {
         const canvas = canvasRef.current;
         let compositePreview = bgDataUrl;
@@ -573,7 +651,7 @@ const GenerateTool: React.FC = () => {
               badgeText: params.badgeText,
               noText: params.noText,
               visualHook: params.visualHook,
-              editor: editorRef.current,
+              editor: effectiveEditor,
             });
             compositePreview = await downscaleImageDataUrl(
               canvas.toDataURL('image/jpeg', 0.8),
@@ -614,7 +692,7 @@ const GenerateTool: React.FC = () => {
             aiModel: params.aiModel,
             referenceStyleHint: params.referenceStyleHint,
           },
-          editor: editorRef.current,
+          editor: effectiveEditor,
         };
 
         setHistory((prev) => persistThumbnailHistory([entry, ...prev]));
@@ -648,6 +726,12 @@ const GenerateTool: React.FC = () => {
   const handleGenerate = async () => {
     if (!validateBeforeGenerate()) return;
 
+    hasManualOverridesRef.current = false;
+    const nextSeed = generatedImage ? (variationSeedRef.current + 1) % 3 : 0;
+    variationSeedRef.current = nextSeed;
+    const autoEditor = computeAutoLayout(nextSeed);
+    setEditor(autoEditor);
+
     setIsGenerating(true);
     setGenerationStatus('Generating your thumbnail...');
     setError(null);
@@ -658,7 +742,7 @@ const GenerateTool: React.FC = () => {
       setVariations([]);
       setActiveVariationId(null);
       setGeneratedImage(result);
-      await saveResultToHistory(result);
+      await saveResultToHistory(result, autoEditor);
     } catch (err: any) {
       setError(err?.message || 'Image generation is busy right now. Please try again in a moment.');
     } finally {
@@ -669,6 +753,11 @@ const GenerateTool: React.FC = () => {
 
   const handleGenerateVariations = async () => {
     if (!validateBeforeGenerate()) return;
+
+    hasManualOverridesRef.current = false;
+    variationSeedRef.current = 0;
+    const firstAutoEditor = computeAutoLayout(0);
+    setEditor(firstAutoEditor);
 
     setIsGenerating(true);
     setError(null);
@@ -687,6 +776,7 @@ const GenerateTool: React.FC = () => {
           const item: ThumbnailVariation = {
             id: `var-${Date.now()}-${i}`,
             image: result,
+            variationIndex: i,
           };
           collected.push(item);
           setVariations([...collected]);
@@ -707,7 +797,7 @@ const GenerateTool: React.FC = () => {
             `Generated ${collected.length} of 3 variations (${failures} failed). Select a variation below or retry.`
           );
         }
-        await saveResultToHistory(collected[0].image);
+        await saveResultToHistory(collected[0].image, firstAutoEditor);
       }
     } finally {
       setIsGenerating(false);
@@ -717,6 +807,9 @@ const GenerateTool: React.FC = () => {
 
   const handleRestoreHistory = (entry: HistoryEntry) => {
     pushUndoSnapshot();
+    // Preserve saved history transform verbatim instead of auto-recomputing
+    hasManualOverridesRef.current = true;
+    variationSeedRef.current = 0;
     setParams((prev) => ({
       ...prev,
       ...entry.params,
@@ -1070,6 +1163,10 @@ const GenerateTool: React.FC = () => {
                       key={v.id}
                       type="button"
                       onClick={() => {
+                        const nextIdx = v.variationIndex ?? idx;
+                        hasManualOverridesRef.current = false;
+                        variationSeedRef.current = nextIdx;
+                        setEditor(computeAutoLayout(nextIdx));
                         setActiveVariationId(v.id);
                         setGeneratedImage(v.image);
                       }}
