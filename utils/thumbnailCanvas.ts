@@ -204,6 +204,26 @@ export const COMPOSITION_TEMPLATES: Record<AutoTemplateId, CompositionTemplate> 
 
 const TEMPLATE_KEYWORDS: Array<{ id: AutoTemplateId; keywords: string[] }> = [
   {
+    id: 'general',
+    keywords: [
+      'avengers',
+      'doomsday',
+      'superhero',
+      'marvel',
+      'dc',
+      'post-credit',
+      'post credit',
+      'movie',
+      'film',
+      'cinema',
+      'trailer',
+      'comic',
+      'সিনেমা',
+      'মুভি',
+      'সুপারহিরো',
+    ],
+  },
+  {
     id: 'finance',
     keywords: [
       'stock',
@@ -388,7 +408,7 @@ function matchTemplateInText(text: string | undefined): AutoTemplateId | null {
   const lower = text.toLowerCase();
   for (const group of TEMPLATE_KEYWORDS) {
     for (const kw of group.keywords) {
-      if (/^[a-z0-9\s]+$/.test(kw)) {
+      if (/^[a-z0-9\s-]+$/.test(kw)) {
         const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         if (new RegExp(`\\b${escaped}\\b`, 'i').test(lower)) {
           return group.id;
