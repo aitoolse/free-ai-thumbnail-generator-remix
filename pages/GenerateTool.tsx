@@ -11,6 +11,7 @@ import {
   Share2,
   RefreshCw,
   AlertCircle,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
@@ -45,6 +46,7 @@ const GenerateTool: React.FC = () => {
   const [isGenerating, setIsGenerating] = useState(false);
   const [generatedImage, setGeneratedImage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [shareMessage, setShareMessage] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState<{ person: boolean; ref: boolean }>({
     person: false,
     ref: false,
@@ -116,6 +118,7 @@ const GenerateTool: React.FC = () => {
 
     setIsGenerating(true);
     setError(null);
+    setShareMessage(null);
 
     try {
       const result = await generateThumbnail(params);
@@ -127,8 +130,8 @@ const GenerateTool: React.FC = () => {
     }
   };
 
-  const handleDownload = async () => {
-    if (!generatedImage) return;
+  const handleDownload = async (): Promise<boolean> => {
+    if (!generatedImage) return false;
     try {
       const response = await fetch(generatedImage);
       const blob = await response.blob();
@@ -141,15 +144,20 @@ const GenerateTool: React.FC = () => {
       a.click();
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      setError(null);
+      return true;
     } catch {
       setError('Could not download the generated thumbnail. Please try again.');
+      return false;
     }
   };
 
   const handleShare = async () => {
     if (!generatedImage) return;
-    try {
-      if (navigator.share) {
+    setShareMessage(null);
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
         const response = await fetch(generatedImage);
         const blob = await response.blob();
         const extension = blob.type === 'image/png' ? 'png' : 'jpg';
@@ -160,17 +168,37 @@ const GenerateTool: React.FC = () => {
             text: 'Check out this thumbnail I generated!',
             files: [file],
           });
+        } else {
+          await navigator.share({
+            title: 'Free AI Thumbnail Generator',
+            text: 'Check out this thumbnail I generated!',
+            url: window.location.href,
+          });
+        }
+        setError(null);
+        return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
           return;
         }
-        await navigator.share({
-          title: 'Free AI Thumbnail Generator',
-          text: 'Check out this thumbnail I generated!',
-        });
-      } else {
-        setError('Sharing is not supported on this browser.');
       }
-    } catch (err) {
-      console.error('Error sharing:', err);
+    }
+
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(window.location.href);
+        setError(null);
+        setShareMessage('Link copied - share it anywhere');
+        return;
+      }
+    } catch {
+      // Fall through to download fallback
+    }
+
+    const downloaded = await handleDownload();
+    if (downloaded) {
+      setError(null);
+      setShareMessage('Thumbnail downloaded');
     }
   };
 
@@ -295,6 +323,27 @@ const GenerateTool: React.FC = () => {
                   <Share2 className="w-4 h-4" />
                 </button>
               </div>
+            </div>
+          )}
+
+          {shareMessage && generatedImage && !isGenerating && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center justify-between gap-2 bg-brand/10 border border-brand/20 text-brand px-4 py-2.5 rounded-xl text-xs font-bold"
+            >
+              <span className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                {shareMessage}
+              </span>
+              <button
+                type="button"
+                aria-label="Dismiss message"
+                onClick={() => setShareMessage(null)}
+                className="p-0.5 hover:opacity-75"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
 
