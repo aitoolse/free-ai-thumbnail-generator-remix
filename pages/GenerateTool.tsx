@@ -6,7 +6,6 @@ import {
   Image as ImageIcon,
   Layout,
   Zap,
-  Target,
   Download,
   Share2,
   RefreshCw,
@@ -14,23 +13,26 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Undo2,
+  RotateCcw,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { generateThumbnail } from '../services/thumbnailService';
-import { GenerationParams } from '../types';
-
-const ASPECT_RATIO_FRAME_CLASSES: Record<string, string> = {
-  '16:9': 'aspect-video',
-  '1:1': 'aspect-square max-h-[520px] mx-auto',
-  '9:16': 'aspect-[9/16] max-h-[560px] mx-auto',
-  '4:3': 'aspect-[4/3] max-h-[520px] mx-auto',
-  '2:1': 'aspect-[2/1]',
-  '3:2': 'aspect-[3/2]',
-};
+import { EditorElementId, EditorState, ElementTransform, GenerationParams } from '../types';
+import {
+  createDefaultEditorState,
+  ElementBox,
+  ensureOverlayFontsLoaded,
+  getCanvasDimensions,
+  hitTestElement,
+  renderThumbnailCanvas,
+} from '../utils/thumbnailCanvas';
 
 const GenerateTool: React.FC = () => {
   const [params, setParams] = useState<GenerationParams>({
     videoTitle: '',
     thumbnailText: '',
+    badgeText: '',
     customInstruction: '',
     noText: false,
     aspectRatio: '16:9',
@@ -42,6 +44,9 @@ const GenerateTool: React.FC = () => {
     additionalImages: [],
   });
 
+  const [editor, setEditor] = useState<EditorState>(() => createDefaultEditorState());
+  const [undoStack, setUndoStack] = useState<EditorState[]>([]);
+
   const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [generatedImage, setGeneratedImage] = useState<string | null>(null);
@@ -52,12 +57,264 @@ const GenerateTool: React.FC = () => {
     ref: false,
   });
 
+  const [bgImgElement, setBgImgElement] = useState<HTMLImageElement | null>(null);
+  const [personImgElement, setPersonImgElement] = useState<HTMLImageElement | null>(null);
+  const [fontsLoadedTick, setFontsLoadedTick] = useState(0);
+  const [elementBoxes, setElementBoxes] = useState<ElementBox[]>([]);
+
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const boxesRef = useRef<ElementBox[]>([]);
+  const dragStateRef = useRef<{
+    active: boolean;
+    elementId: EditorElementId;
+    offsetX: number;
+    offsetY: number;
+    boxW: number;
+    boxH: number;
+    rotation: number;
+  } | null>(null);
+
   const personPhotoRef = useRef<HTMLInputElement>(null);
   const referencePhotoRef = useRef<HTMLInputElement>(null);
 
+  const canvasDims = getCanvasDimensions(params.aspectRatio);
+
   useEffect(() => {
     document.title = 'Free AI Thumbnail Generator';
+    ensureOverlayFontsLoaded().then(() => {
+      setFontsLoadedTick((t) => t + 1);
+    });
   }, []);
+
+  // Load generated background image into HTMLImageElement
+  useEffect(() => {
+    if (!generatedImage) {
+      setBgImgElement(null);
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (!cancelled) setBgImgElement(img);
+    };
+    img.src = generatedImage;
+    return () => {
+      cancelled = true;
+    };
+  }, [generatedImage]);
+
+  // Load uploaded person photo into HTMLImageElement
+  useEffect(() => {
+    if (!params.personPhoto) {
+      setPersonImgElement(null);
+      setEditor((prev) =>
+        prev.selectedElement === 'person' ? { ...prev, selectedElement: 'title' } : prev
+      );
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (!cancelled) setPersonImgElement(img);
+    };
+    img.src = params.personPhoto;
+    return () => {
+      cancelled = true;
+    };
+  }, [params.personPhoto]);
+
+  // Render canvas whenever any visual input or editor setting changes
+  const redrawCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return [];
+    const boxes = renderThumbnailCanvas({
+      canvas,
+      aspectRatio: params.aspectRatio,
+      bgImage: bgImgElement,
+      personImage: personImgElement,
+      titleText: params.thumbnailText,
+      badgeText: params.badgeText,
+      noText: params.noText,
+      editor,
+    });
+    boxesRef.current = boxes;
+    setElementBoxes(boxes);
+    return boxes;
+  }, [
+    params.aspectRatio,
+    params.thumbnailText,
+    params.badgeText,
+    params.noText,
+    bgImgElement,
+    personImgElement,
+    editor,
+    fontsLoadedTick,
+  ]);
+
+  useEffect(() => {
+    redrawCanvas();
+  }, [redrawCanvas]);
+
+  const pushUndoSnapshot = useCallback((snapshot?: EditorState) => {
+    setUndoStack((prev) => [...prev.slice(-39), snapshot ?? editor]);
+  }, [editor]);
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const previous = prev[prev.length - 1];
+      setEditor(previous);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  // Ctrl/Cmd + Z keyboard shortcut for Undo
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.key.toLowerCase() !== 'z') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'TEXTAREA' ||
+          (target.tagName === 'INPUT' &&
+            ['text', 'search', 'url', 'email'].includes((target as HTMLInputElement).type)))
+      ) {
+        return;
+      }
+      if (undoStack.length > 0) {
+        e.preventDefault();
+        handleUndo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, undoStack.length]);
+
+  const updateEditor = useCallback(
+    (updater: (prev: EditorState) => EditorState, recordUndo = false) => {
+      setEditor((prev) => {
+        if (recordUndo) {
+          setUndoStack((stack) => [...stack.slice(-39), prev]);
+        }
+        return updater(prev);
+      });
+    },
+    []
+  );
+
+  const updateActiveTransform = useCallback(
+    (patch: Partial<ElementTransform>, recordUndo = false) => {
+      updateEditor((prev) => {
+        const key = prev.selectedElement;
+        const current = prev[key];
+        const box = boxesRef.current.find((b) => b.id === key);
+
+        let nextX = patch.x ?? current.x;
+        let nextY = patch.y ?? current.y;
+
+        if (box) {
+          const rot = patch.rotation ?? current.rotation;
+          const rad = (rot * Math.PI) / 180;
+          const bw = box.width * Math.abs(Math.cos(rad)) + box.height * Math.abs(Math.sin(rad));
+          const bh = box.width * Math.abs(Math.sin(rad)) + box.height * Math.abs(Math.cos(rad));
+          const minX = Math.min(0.5, bw / 2 / canvasDims.width);
+          const minY = Math.min(0.5, bh / 2 / canvasDims.height);
+          nextX = Math.max(minX, Math.min(1 - minX, nextX));
+          nextY = Math.max(minY, Math.min(1 - minY, nextY));
+        }
+
+        return {
+          ...prev,
+          [key]: {
+            ...current,
+            ...patch,
+            x: nextX,
+            y: nextY,
+          },
+        };
+      }, recordUndo);
+    },
+    [canvasDims.height, canvasDims.width, updateEditor]
+  );
+
+  const handleResetLayout = () => {
+    pushUndoSnapshot();
+    setEditor(createDefaultEditorState());
+  };
+
+  // Canvas pointer interaction (select & drag)
+  const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return null;
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * canvasDims.width,
+      y: ((e.clientY - rect.top) / rect.height) * canvasDims.height,
+    };
+  };
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const pt = getCanvasPoint(e);
+    if (!pt) return;
+    const hitId = hitTestElement(boxesRef.current, pt.x, pt.y);
+    if (!hitId) return;
+
+    const box = boxesRef.current.find((b) => b.id === hitId);
+    if (!box) return;
+
+    pushUndoSnapshot();
+    setEditor((prev) => ({ ...prev, selectedElement: hitId }));
+    dragStateRef.current = {
+      active: true,
+      elementId: hitId,
+      offsetX: pt.x - box.cx,
+      offsetY: pt.y - box.cy,
+      boxW: box.width,
+      boxH: box.height,
+      rotation: box.rotation,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || !drag.active) return;
+    const pt = getCanvasPoint(e);
+    if (!pt) return;
+
+    const rad = (drag.rotation * Math.PI) / 180;
+    const bw = drag.boxW * Math.abs(Math.cos(rad)) + drag.boxH * Math.abs(Math.sin(rad));
+    const bh = drag.boxW * Math.abs(Math.sin(rad)) + drag.boxH * Math.abs(Math.cos(rad));
+    const halfW = Math.min(canvasDims.width / 2, bw / 2);
+    const halfH = Math.min(canvasDims.height / 2, bh / 2);
+
+    const rawCx = pt.x - drag.offsetX;
+    const rawCy = pt.y - drag.offsetY;
+    const clampedCx = Math.max(halfW, Math.min(canvasDims.width - halfW, rawCx));
+    const clampedCy = Math.max(halfH, Math.min(canvasDims.height - halfH, rawCy));
+
+    const normX = clampedCx / canvasDims.width;
+    const normY = clampedCy / canvasDims.height;
+
+    setEditor((prev) => ({
+      ...prev,
+      [drag.elementId]: {
+        ...prev[drag.elementId],
+        x: normX,
+        y: normY,
+      },
+    }));
+  };
+
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (dragStateRef.current?.active) {
+      dragStateRef.current = null;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    }
+  };
 
   const handleDrag = useCallback((e: React.DragEvent, type: 'person' | 'ref') => {
     e.preventDefault();
@@ -86,6 +343,9 @@ const GenerateTool: React.FC = () => {
         ...prev,
         [type === 'person' ? 'personPhoto' : 'referencePhoto']: reader.result as string,
       }));
+      if (type === 'person') {
+        setEditor((prev) => ({ ...prev, selectedElement: 'person' }));
+      }
     };
     reader.readAsDataURL(file);
   };
@@ -130,16 +390,27 @@ const GenerateTool: React.FC = () => {
     }
   };
 
+  const exportCanvasToBlob = async (): Promise<Blob | null> => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    await ensureOverlayFontsLoaded();
+    redrawCanvas();
+    return new Promise((resolve) => {
+      canvas.toBlob((blob) => resolve(blob), 'image/png');
+    });
+  };
+
   const handleDownload = async (): Promise<boolean> => {
-    if (!generatedImage) return false;
     try {
-      const response = await fetch(generatedImage);
-      const blob = await response.blob();
-      const extension = blob.type === 'image/png' ? 'png' : 'jpg';
+      const blob = await exportCanvasToBlob();
+      if (!blob) {
+        setError('Could not download the generated thumbnail. Please try again.');
+        return false;
+      }
       const objectUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objectUrl;
-      a.download = `ai-thumbnail.${extension}`;
+      a.download = `ai-thumbnail-${canvasDims.width}x${canvasDims.height}.png`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -153,28 +424,32 @@ const GenerateTool: React.FC = () => {
   };
 
   const handleShare = async () => {
-    if (!generatedImage) return;
     setShareMessage(null);
 
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
-        const response = await fetch(generatedImage);
-        const blob = await response.blob();
-        const extension = blob.type === 'image/png' ? 'png' : 'jpg';
-        const file = new File([blob], `ai-thumbnail.${extension}`, { type: blob.type });
-        if (navigator.canShare && navigator.canShare({ files: [file] })) {
-          await navigator.share({
-            title: 'Free AI Thumbnail Generator',
-            text: 'Check out this thumbnail I generated!',
-            files: [file],
-          });
-        } else {
-          await navigator.share({
-            title: 'Free AI Thumbnail Generator',
-            text: 'Check out this thumbnail I generated!',
-            url: window.location.href,
-          });
+        const blob = await exportCanvasToBlob();
+        if (blob) {
+          const file = new File(
+            [blob],
+            `ai-thumbnail-${canvasDims.width}x${canvasDims.height}.png`,
+            { type: 'image/png' }
+          );
+          if (navigator.canShare && navigator.canShare({ files: [file] })) {
+            await navigator.share({
+              title: 'Free AI Thumbnail Generator',
+              text: 'Check out this thumbnail I generated!',
+              files: [file],
+            });
+            setError(null);
+            return;
+          }
         }
+        await navigator.share({
+          title: 'Free AI Thumbnail Generator',
+          text: 'Check out this thumbnail I generated!',
+          url: window.location.href,
+        });
         setError(null);
         return;
       } catch (err: any) {
@@ -207,10 +482,11 @@ const GenerateTool: React.FC = () => {
     .split(/\s+/)
     .filter((w) => w.length > 0).length;
 
-  const frameAspectClass =
-    ASPECT_RATIO_FRAME_CLASSES[params.aspectRatio] || ASPECT_RATIO_FRAME_CLASSES['16:9'];
-
   const hasAttachedReferences = Boolean(params.personPhoto || params.referencePhoto);
+  const activeTransform = editor[editor.selectedElement];
+  const selectedBox = elementBoxes.find((b) => b.id === editor.selectedElement);
+
+  const isPortrait = canvasDims.height > canvasDims.width;
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 py-6 md:py-8 flex flex-col">
@@ -227,106 +503,112 @@ const GenerateTool: React.FC = () => {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* RESULT AREA (Left / Main Canvas) */}
+        {/* RESULT CANVAS + ADJUST THUMBNAIL EDITOR (Left) */}
         <div className="lg:col-span-7 flex flex-col gap-4">
-          <div
-            className={`w-full ${frameAspectClass} bg-slate-100 dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden relative flex items-center justify-center shadow-inner`}
-          >
-            {isGenerating ? (
-              <div className="text-center flex flex-col items-center p-6" role="status" aria-live="polite">
-                <Loader2 className="w-10 h-10 text-brand animate-spin mb-4" />
-                <h2 className="text-slate-900 dark:text-white font-bold text-lg">
-                  Generating your thumbnail...
-                </h2>
-                <div className="w-48 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mt-4 overflow-hidden">
-                  <div className="h-full bg-brand w-1/2 animate-pulse rounded-full"></div>
+          {/* Locked Aspect Ratio Canvas Frame */}
+          <div className="w-full flex justify-center">
+            <div
+              className="w-full overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 shadow-inner relative bg-slate-900"
+              style={{
+                aspectRatio: `${canvasDims.width} / ${canvasDims.height}`,
+                maxWidth: isPortrait ? '360px' : '100%',
+              }}
+            >
+              <canvas
+                ref={canvasRef}
+                width={canvasDims.width}
+                height={canvasDims.height}
+                onPointerDown={handleCanvasPointerDown}
+                onPointerMove={handleCanvasPointerMove}
+                onPointerUp={handleCanvasPointerUp}
+                onPointerCancel={handleCanvasPointerUp}
+                aria-label="Thumbnail canvas preview"
+                className="w-full h-full block touch-none cursor-grab active:cursor-grabbing"
+              />
+
+              {/* Safe-margin guides overlay (HTML only, never exported) */}
+              {editor.showSafeGuides && (
+                <div className="absolute inset-0 pointer-events-none">
+                  <div className="absolute inset-[5%] border border-dashed border-white/60 rounded-sm" />
+                  <div className="absolute left-0 right-0 top-1/2 border-t border-dashed border-white/35" />
+                  <div className="absolute top-0 bottom-0 left-1/2 border-l border-dashed border-white/35" />
                 </div>
-              </div>
-            ) : generatedImage ? (
-              <div className="w-full h-full relative group">
-                <img
-                  src={generatedImage}
-                  className="w-full h-full object-cover"
-                  alt="Generated Thumbnail"
+              )}
+
+              {/* Selection outline overlay (HTML only, never exported) */}
+              {selectedBox && !isGenerating && (
+                <div
+                  className="absolute pointer-events-none border-2 border-brand/90 rounded-md shadow-[0_0_0_1px_rgba(255,255,255,0.6)]"
+                  style={{
+                    left: `${(selectedBox.cx / canvasDims.width) * 100}%`,
+                    top: `${(selectedBox.cy / canvasDims.height) * 100}%`,
+                    width: `${(selectedBox.width / canvasDims.width) * 100}%`,
+                    height: `${(selectedBox.height / canvasDims.height) * 100}%`,
+                    transform: `translate(-50%, -50%) rotate(${selectedBox.rotation}deg)`,
+                  }}
                 />
-                <div className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3 backdrop-blur-sm">
-                  <button
-                    type="button"
-                    onClick={handleDownload}
-                    className="bg-brand text-white px-5 py-2.5 rounded-xl font-bold flex items-center hover:bg-brand-hover transition-colors"
-                  >
-                    <Download className="w-4 h-4 mr-2" /> Download
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleGenerate}
-                    className="bg-white/20 text-white px-4 py-2.5 rounded-xl font-bold flex items-center hover:bg-white/30 transition-colors"
-                    aria-label="Regenerate thumbnail"
-                    title="Regenerate"
-                  >
-                    <RefreshCw className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleShare}
-                    className="bg-white/20 text-white px-4 py-2.5 rounded-xl font-bold flex items-center hover:bg-white/30 transition-colors"
-                    aria-label="Share thumbnail"
-                    title="Share"
-                  >
-                    <Share2 className="w-4 h-4" />
-                  </button>
+              )}
+
+              {/* Generating overlay */}
+              {isGenerating && (
+                <div
+                  className="absolute inset-0 bg-slate-950/75 backdrop-blur-sm flex flex-col items-center justify-center p-6 z-10 text-center"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <Loader2 className="w-10 h-10 text-brand animate-spin mb-4" />
+                  <h2 className="text-white font-bold text-lg">
+                    Generating your thumbnail...
+                  </h2>
+                  <div className="w-48 h-1.5 bg-slate-800 rounded-full mt-4 overflow-hidden">
+                    <div className="h-full bg-brand w-1/2 animate-pulse rounded-full"></div>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div className="text-center p-6">
-                <div className="w-16 h-16 bg-white dark:bg-slate-800 rounded-full flex items-center justify-center mx-auto mb-4 shadow-sm">
-                  <Target className="w-8 h-8 text-brand" />
-                </div>
-                <h2 className="text-slate-900 dark:text-white font-bold text-xl mb-2">
-                  Ready to Boost Your CTR?
-                </h2>
-                <p className="text-slate-500 dark:text-slate-400 text-sm max-w-xs mx-auto">
-                  Enter your video title and headline text, then click Generate Thumbnail.
-                </p>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
-          {/* Visible Result Action Bar */}
-          {generatedImage && !isGenerating && (
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+          {/* Export / Action Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handleDownload}
+                disabled={isGenerating}
+                className="bg-brand text-white px-4 py-2.5 rounded-xl font-bold text-sm flex items-center hover:bg-brand-hover transition-colors disabled:opacity-60"
+              >
+                <Download className="w-4 h-4 mr-2" /> Download
+              </button>
               <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                Aspect ratio: {params.aspectRatio}
+                PNG - {canvasDims.width} x {canvasDims.height}
               </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleDownload}
-                  className="bg-brand text-white px-4 py-2.5 rounded-xl font-bold text-sm flex items-center hover:bg-brand-hover transition-colors"
-                >
-                  <Download className="w-4 h-4 mr-2" /> Download
-                </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {generatedImage && (
                 <button
                   type="button"
                   onClick={handleGenerate}
-                  className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 px-4 py-2.5 rounded-xl font-bold text-sm flex items-center hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                  disabled={isGenerating}
+                  className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 px-4 py-2.5 rounded-xl font-bold text-sm flex items-center hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-60"
                 >
                   <RefreshCw className="w-4 h-4 mr-2" /> Regenerate
                 </button>
-                <button
-                  type="button"
-                  onClick={handleShare}
-                  aria-label="Share thumbnail"
-                  className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 p-2.5 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
-                  title="Share"
-                >
-                  <Share2 className="w-4 h-4" />
-                </button>
-              </div>
+              )}
+              <button
+                type="button"
+                onClick={handleShare}
+                disabled={isGenerating}
+                aria-label="Share thumbnail"
+                className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 p-2.5 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-60"
+                title="Share"
+              >
+                <Share2 className="w-4 h-4" />
+              </button>
             </div>
-          )}
+          </div>
 
-          {shareMessage && generatedImage && !isGenerating && (
+          {shareMessage && !isGenerating && (
             <div
               role="status"
               aria-live="polite"
@@ -352,7 +634,7 @@ const GenerateTool: React.FC = () => {
             <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
               <div className="text-xs font-bold text-slate-600 dark:text-slate-300 mb-3 flex items-center gap-2">
                 <ImageIcon className="w-4 h-4 text-brand" />
-                Attached Reference Images (Preview)
+                Attached Images (Preview)
               </div>
               <div className="flex flex-wrap gap-3">
                 {params.personPhoto && (
@@ -376,7 +658,7 @@ const GenerateTool: React.FC = () => {
                   <div className="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700">
                     <img
                       src={params.referencePhoto}
-                      alt="Uploaded reference preview"
+                      alt="Uploaded style reference preview"
                       className="w-full h-full object-cover"
                     />
                     <button
@@ -392,6 +674,355 @@ const GenerateTool: React.FC = () => {
               </div>
             </div>
           )}
+
+          {/* Small Corrections Editor ("Adjust thumbnail") */}
+          <section
+            aria-label="Adjust thumbnail"
+            className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-brand" />
+                Adjust thumbnail
+              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={undoStack.length === 0}
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors"
+                >
+                  <Undo2 className="w-3.5 h-3.5" /> Undo
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetLayout}
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center gap-1.5 transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Reset layout
+                </button>
+                <button
+                  type="button"
+                  onClick={handleGenerate}
+                  disabled={isGenerating}
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-brand/10 text-brand border border-brand/20 hover:bg-brand/20 disabled:opacity-50 flex items-center gap-1.5 transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Regenerate variation
+                </button>
+              </div>
+            </div>
+
+            {/* Select Element */}
+            <div>
+              <span className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
+                Select element
+              </span>
+              <div className="flex flex-wrap gap-2" role="group" aria-label="Select element">
+                <button
+                  type="button"
+                  onClick={() => updateEditor((prev) => ({ ...prev, selectedElement: 'title' }))}
+                  aria-pressed={editor.selectedElement === 'title'}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-colors border ${
+                    editor.selectedElement === 'title'
+                      ? 'bg-brand text-white border-brand'
+                      : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-brand'
+                  }`}
+                >
+                  Title
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateEditor((prev) => ({ ...prev, selectedElement: 'badge' }))}
+                  aria-pressed={editor.selectedElement === 'badge'}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-colors border ${
+                    editor.selectedElement === 'badge'
+                      ? 'bg-brand text-white border-brand'
+                      : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-brand'
+                  }`}
+                >
+                  Badge
+                </button>
+                <button
+                  type="button"
+                  disabled={!params.personPhoto}
+                  onClick={() => updateEditor((prev) => ({ ...prev, selectedElement: 'person' }))}
+                  aria-pressed={editor.selectedElement === 'person'}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-colors border disabled:opacity-45 disabled:cursor-not-allowed ${
+                    editor.selectedElement === 'person'
+                      ? 'bg-brand text-white border-brand'
+                      : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-brand'
+                  }`}
+                >
+                  Person image
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1.5">
+                Tip: Click or drag any element directly on the canvas to reposition it.
+              </p>
+            </div>
+
+            {/* Position X, Position Y, Size, Rotation */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  <label htmlFor="editor-pos-x">Position X</label>
+                  <span className="text-slate-500">{Math.round(activeTransform.x * 100)}%</span>
+                </div>
+                <input
+                  id="editor-pos-x"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={Math.round(activeTransform.x * 100)}
+                  onPointerDown={() => pushUndoSnapshot()}
+                  onChange={(e) =>
+                    updateActiveTransform({ x: Number(e.target.value) / 100 })
+                  }
+                  className="w-full accent-[#16a34a] cursor-pointer"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  <label htmlFor="editor-pos-y">Position Y</label>
+                  <span className="text-slate-500">{Math.round(activeTransform.y * 100)}%</span>
+                </div>
+                <input
+                  id="editor-pos-y"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={Math.round(activeTransform.y * 100)}
+                  onPointerDown={() => pushUndoSnapshot()}
+                  onChange={(e) =>
+                    updateActiveTransform({ y: Number(e.target.value) / 100 })
+                  }
+                  className="w-full accent-[#16a34a] cursor-pointer"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  <label htmlFor="editor-size">Size</label>
+                  <span className="text-slate-500">{Math.round(activeTransform.size * 100)}%</span>
+                </div>
+                <input
+                  id="editor-size"
+                  type="range"
+                  min={50}
+                  max={180}
+                  step={1}
+                  value={Math.round(activeTransform.size * 100)}
+                  onPointerDown={() => pushUndoSnapshot()}
+                  onChange={(e) =>
+                    updateActiveTransform({ size: Number(e.target.value) / 100 })
+                  }
+                  className="w-full accent-[#16a34a] cursor-pointer"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  <label htmlFor="editor-rotation">Rotation</label>
+                  <span className="text-slate-500">{activeTransform.rotation}°</span>
+                </div>
+                <input
+                  id="editor-rotation"
+                  type="range"
+                  min={-30}
+                  max={30}
+                  step={1}
+                  value={activeTransform.rotation}
+                  onPointerDown={() => pushUndoSnapshot()}
+                  onChange={(e) =>
+                    updateActiveTransform({ rotation: Number(e.target.value) })
+                  }
+                  className="w-full accent-[#16a34a] cursor-pointer"
+                />
+              </div>
+            </div>
+
+            {/* Colours & Outline */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-1 border-t border-slate-100 dark:border-slate-800">
+              <div>
+                <label
+                  htmlFor="editor-title-color"
+                  className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  Title colour
+                </label>
+                <input
+                  id="editor-title-color"
+                  type="color"
+                  value={editor.titleColor}
+                  onFocus={() => pushUndoSnapshot()}
+                  onChange={(e) =>
+                    updateEditor((prev) => ({ ...prev, titleColor: e.target.value }))
+                  }
+                  className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent cursor-pointer"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="editor-outline-color"
+                  className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  Outline colour
+                </label>
+                <input
+                  id="editor-outline-color"
+                  type="color"
+                  value={editor.outlineColor}
+                  onFocus={() => pushUndoSnapshot()}
+                  onChange={(e) =>
+                    updateEditor((prev) => ({ ...prev, outlineColor: e.target.value }))
+                  }
+                  className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent cursor-pointer"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                  <label htmlFor="editor-outline-width">Outline width</label>
+                  <span className="text-slate-500">{editor.outlineWidth}px</span>
+                </div>
+                <input
+                  id="editor-outline-width"
+                  type="range"
+                  min={0}
+                  max={16}
+                  step={1}
+                  value={editor.outlineWidth}
+                  onPointerDown={() => pushUndoSnapshot()}
+                  onChange={(e) =>
+                    updateEditor((prev) => ({ ...prev, outlineWidth: Number(e.target.value) }))
+                  }
+                  className="w-full accent-[#16a34a] cursor-pointer mt-1"
+                />
+              </div>
+
+              {params.badgeText.trim().length > 0 && (
+                <div>
+                  <label
+                    htmlFor="editor-badge-color"
+                    className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Badge colour
+                  </label>
+                  <input
+                    id="editor-badge-color"
+                    type="color"
+                    value={editor.badgeColor}
+                    onFocus={() => pushUndoSnapshot()}
+                    onChange={(e) =>
+                      updateEditor((prev) => ({ ...prev, badgeColor: e.target.value }))
+                    }
+                    className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent cursor-pointer"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Background Adjustments & Guides */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 border-t border-slate-100 dark:border-slate-800">
+              <div>
+                <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  <label htmlFor="editor-bg-blur">Background blur</label>
+                  <span className="text-slate-500">{editor.bgBlur}px</span>
+                </div>
+                <input
+                  id="editor-bg-blur"
+                  type="range"
+                  min={0}
+                  max={20}
+                  step={1}
+                  value={editor.bgBlur}
+                  onPointerDown={() => pushUndoSnapshot()}
+                  onChange={(e) =>
+                    updateEditor((prev) => ({ ...prev, bgBlur: Number(e.target.value) }))
+                  }
+                  className="w-full accent-[#16a34a] cursor-pointer"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  <label htmlFor="editor-bg-brightness">Background brightness</label>
+                  <span className="text-slate-500">{editor.bgBrightness}%</span>
+                </div>
+                <input
+                  id="editor-bg-brightness"
+                  type="range"
+                  min={50}
+                  max={130}
+                  step={1}
+                  value={editor.bgBrightness}
+                  onPointerDown={() => pushUndoSnapshot()}
+                  onChange={(e) =>
+                    updateEditor((prev) => ({ ...prev, bgBrightness: Number(e.target.value) }))
+                  }
+                  className="w-full accent-[#16a34a] cursor-pointer"
+                />
+              </div>
+
+              <div className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700">
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Background fit
+                </span>
+                <div className="flex rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    aria-pressed={editor.bgFit === 'fill'}
+                    onClick={() =>
+                      updateEditor((prev) => ({ ...prev, bgFit: 'fill' }), true)
+                    }
+                    className={`px-3 py-1 text-xs font-bold transition-colors ${
+                      editor.bgFit === 'fill'
+                        ? 'bg-brand text-white'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Fill
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={editor.bgFit === 'fit'}
+                    onClick={() =>
+                      updateEditor((prev) => ({ ...prev, bgFit: 'fit' }), true)
+                    }
+                    className={`px-3 py-1 text-xs font-bold transition-colors ${
+                      editor.bgFit === 'fit'
+                        ? 'bg-brand text-white'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Fit
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700">
+                <label
+                  htmlFor="editor-safe-guides"
+                  className="text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer select-none"
+                >
+                  Safe guides
+                </label>
+                <input
+                  id="editor-safe-guides"
+                  type="checkbox"
+                  checked={editor.showSafeGuides}
+                  onChange={(e) =>
+                    updateEditor((prev) => ({ ...prev, showSafeGuides: e.target.checked }), true)
+                  }
+                  className="h-4 w-4 accent-[#16a34a] rounded cursor-pointer"
+                />
+              </div>
+            </div>
+          </section>
         </div>
 
         {/* CONFIGURATION PANEL (Right) */}
@@ -419,7 +1050,7 @@ const GenerateTool: React.FC = () => {
                       ? 'border-red-500 focus:border-red-500 focus:ring-red-500'
                       : 'border-slate-200 dark:border-slate-700 focus:border-brand focus:ring-brand'
                   }`}
-                  placeholder="Describe your video topic..."
+                  placeholder="Describe your video topic for the AI background..."
                   value={params.videoTitle}
                   maxLength={500}
                   onChange={(e) => setParams((p) => ({ ...p, videoTitle: e.target.value }))}
@@ -429,14 +1060,14 @@ const GenerateTool: React.FC = () => {
                 </div>
               </div>
 
-              {/* Thumbnail Text + No Text Toggle */}
+              {/* Thumbnail Text (Editable Overlay) + No Text Overlay Toggle */}
               <div>
                 <div className="flex justify-between items-center mb-1.5">
                   <label
                     htmlFor="thumbnail-text"
                     className="text-xs font-bold text-slate-700 dark:text-slate-300"
                   >
-                    Thumbnail Text
+                    Thumbnail Text (Overlay)
                   </label>
                   <span
                     className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
@@ -458,7 +1089,11 @@ const GenerateTool: React.FC = () => {
                       ? 'border-orange-300 focus:border-orange-500 focus:ring-orange-500'
                       : 'border-slate-200 dark:border-slate-700 focus:border-brand focus:ring-brand'
                   }`}
-                  placeholder={params.noText ? 'Text disabled (No Text is on)' : 'Short & Punchy...'}
+                  placeholder={
+                    params.noText
+                      ? 'Overlay hidden (No text overlay is on)'
+                      : 'Short & Punchy (Bangla or any language)...'
+                  }
                   value={params.thumbnailText}
                   onChange={(e) => setParams((p) => ({ ...p, thumbnailText: e.target.value }))}
                 />
@@ -468,13 +1103,13 @@ const GenerateTool: React.FC = () => {
                   </p>
                 )}
 
-                {/* No Text Toggle */}
+                {/* No Text Overlay Toggle */}
                 <div className="mt-3 flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700">
                   <label
                     htmlFor="no-text-toggle"
                     className="text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer select-none"
                   >
-                    No Text (generate clean image without words)
+                    No text overlay (hide title &amp; badge)
                   </label>
                   <input
                     id="no-text-toggle"
@@ -582,6 +1217,26 @@ const GenerateTool: React.FC = () => {
                 id="more-options-panel"
                 className="px-5 pb-5 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-5"
               >
+                {/* Badge Text (Overlay Pill) */}
+                <div>
+                  <label
+                    htmlFor="badge-text"
+                    className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Badge Text (optional)
+                  </label>
+                  <input
+                    id="badge-text"
+                    type="text"
+                    disabled={params.noText}
+                    maxLength={40}
+                    className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:border-brand focus:ring-1 focus:ring-brand outline-none transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    placeholder="e.g., NEW, 2026, নতুন ভিডিও..."
+                    value={params.badgeText}
+                    onChange={(e) => setParams((p) => ({ ...p, badgeText: e.target.value }))}
+                  />
+                </div>
+
                 {/* Custom Instruction */}
                 <div>
                   <label
@@ -720,7 +1375,7 @@ const GenerateTool: React.FC = () => {
                       htmlFor="person-photo-input"
                       className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
                     >
-                      Subject / Person Image (Optional)
+                      Subject / Person Image (Optional — placed on canvas)
                     </label>
                     <div
                       onDragEnter={(e) => handleDrag(e, 'person')}
@@ -778,7 +1433,7 @@ const GenerateTool: React.FC = () => {
                       htmlFor="reference-photo-input"
                       className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
                     >
-                      Reference Thumbnail Image (Optional)
+                      Reference Thumbnail Image (style reference only, optional)
                     </label>
                     <div
                       onDragEnter={(e) => handleDrag(e, 'ref')}
@@ -797,7 +1452,7 @@ const GenerateTool: React.FC = () => {
                           <img
                             src={params.referencePhoto}
                             className="w-full h-full object-cover"
-                            alt="Reference preview"
+                            alt="Style reference preview"
                           />
                           <button
                             type="button"
@@ -815,7 +1470,7 @@ const GenerateTool: React.FC = () => {
                         <div className="text-center px-4">
                           <Upload className="w-7 h-7 text-slate-400/70 mx-auto mb-2" />
                           <span className="text-sm font-semibold text-brand block mb-0.5">
-                            Click or drag &amp; drop reference image
+                            Click or drag &amp; drop style reference
                           </span>
                           <p className="text-xs text-slate-400">JPG, PNG, WEBP (Max 10MB)</p>
                         </div>
