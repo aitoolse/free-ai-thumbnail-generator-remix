@@ -21,7 +21,7 @@ export function createDefaultEditorState(): EditorState {
     title: { x: 0.30, y: 0.54, size: 1.0, rotation: 0 },
     badge: { x: 0.22, y: 0.20, size: 1.0, rotation: 0 },
     person: { x: 0.74, y: 0.54, size: 1.0, rotation: 0 },
-    titleColor: '#ffffff',
+    titleColor: '#FFD400',
     outlineColor: '#000000',
     outlineWidth: 8,
     badgeColor: '#16a34a',

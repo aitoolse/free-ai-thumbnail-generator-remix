@@ -76,6 +76,12 @@ const GenerateTool: React.FC = () => {
 
   const personPhotoRef = useRef<HTMLInputElement>(null);
   const referencePhotoRef = useRef<HTMLInputElement>(null);
+  const editorRef = useRef<EditorState>(editor);
+  editorRef.current = editor;
+  const sliderCoalesceRef = useRef<{ key: string; timer: number | null }>({
+    key: '',
+    timer: null,
+  });
 
   const canvasDims = getCanvasDimensions(params.aspectRatio);
 
@@ -155,18 +161,31 @@ const GenerateTool: React.FC = () => {
     redrawCanvas();
   }, [redrawCanvas]);
 
-  const pushUndoSnapshot = useCallback((snapshot?: EditorState) => {
-    setUndoStack((prev) => [...prev.slice(-39), snapshot ?? editor]);
-  }, [editor]);
+  const clearCoalesce = useCallback(() => {
+    sliderCoalesceRef.current.key = '';
+    if (sliderCoalesceRef.current.timer !== null) {
+      window.clearTimeout(sliderCoalesceRef.current.timer);
+      sliderCoalesceRef.current.timer = null;
+    }
+  }, []);
+
+  const pushUndoSnapshot = useCallback(
+    (snapshot?: EditorState) => {
+      clearCoalesce();
+      setUndoStack((prev) => [...prev.slice(-39), snapshot ?? editorRef.current]);
+    },
+    [clearCoalesce]
+  );
 
   const handleUndo = useCallback(() => {
+    clearCoalesce();
     setUndoStack((prev) => {
       if (prev.length === 0) return prev;
       const previous = prev[prev.length - 1];
       setEditor(previous);
       return prev.slice(0, -1);
     });
-  }, []);
+  }, [clearCoalesce]);
 
   // Ctrl/Cmd + Z keyboard shortcut for Undo
   useEffect(() => {
@@ -191,48 +210,69 @@ const GenerateTool: React.FC = () => {
   }, [handleUndo, undoStack.length]);
 
   const updateEditor = useCallback(
-    (updater: (prev: EditorState) => EditorState, recordUndo = false) => {
-      setEditor((prev) => {
-        if (recordUndo) {
-          setUndoStack((stack) => [...stack.slice(-39), prev]);
+    (
+      updater: (prev: EditorState) => EditorState,
+      recordUndo = false,
+      coalesceKey?: string
+    ) => {
+      if (coalesceKey) {
+        if (sliderCoalesceRef.current.key !== coalesceKey) {
+          setUndoStack((stack) => [...stack.slice(-39), editorRef.current]);
+          sliderCoalesceRef.current.key = coalesceKey;
         }
-        return updater(prev);
-      });
+        if (sliderCoalesceRef.current.timer !== null) {
+          window.clearTimeout(sliderCoalesceRef.current.timer);
+        }
+        sliderCoalesceRef.current.timer = window.setTimeout(() => {
+          sliderCoalesceRef.current.key = '';
+          sliderCoalesceRef.current.timer = null;
+        }, 400);
+      } else if (recordUndo) {
+        clearCoalesce();
+        setUndoStack((stack) => [...stack.slice(-39), editorRef.current]);
+      }
+      setEditor(updater);
     },
-    []
+    [clearCoalesce]
   );
 
   const updateActiveTransform = useCallback(
-    (patch: Partial<ElementTransform>, recordUndo = false) => {
-      updateEditor((prev) => {
-        const key = prev.selectedElement;
-        const current = prev[key];
-        const box = boxesRef.current.find((b) => b.id === key);
+    (patch: Partial<ElementTransform>, coalesceKey?: string) => {
+      updateEditor(
+        (prev) => {
+          const key = prev.selectedElement;
+          const current = prev[key];
+          const box = boxesRef.current.find((b) => b.id === key);
 
-        let nextX = patch.x ?? current.x;
-        let nextY = patch.y ?? current.y;
+          let nextX = patch.x ?? current.x;
+          let nextY = patch.y ?? current.y;
 
-        if (box) {
-          const rot = patch.rotation ?? current.rotation;
-          const rad = (rot * Math.PI) / 180;
-          const bw = box.width * Math.abs(Math.cos(rad)) + box.height * Math.abs(Math.sin(rad));
-          const bh = box.width * Math.abs(Math.sin(rad)) + box.height * Math.abs(Math.cos(rad));
-          const minX = Math.min(0.5, bw / 2 / canvasDims.width);
-          const minY = Math.min(0.5, bh / 2 / canvasDims.height);
-          nextX = Math.max(minX, Math.min(1 - minX, nextX));
-          nextY = Math.max(minY, Math.min(1 - minY, nextY));
-        }
+          if (box) {
+            const rot = patch.rotation ?? current.rotation;
+            const rad = (rot * Math.PI) / 180;
+            const bw =
+              box.width * Math.abs(Math.cos(rad)) + box.height * Math.abs(Math.sin(rad));
+            const bh =
+              box.width * Math.abs(Math.sin(rad)) + box.height * Math.abs(Math.cos(rad));
+            const minX = Math.min(0.5, bw / 2 / canvasDims.width);
+            const minY = Math.min(0.5, bh / 2 / canvasDims.height);
+            nextX = Math.max(minX, Math.min(1 - minX, nextX));
+            nextY = Math.max(minY, Math.min(1 - minY, nextY));
+          }
 
-        return {
-          ...prev,
-          [key]: {
-            ...current,
-            ...patch,
-            x: nextX,
-            y: nextY,
-          },
-        };
-      }, recordUndo);
+          return {
+            ...prev,
+            [key]: {
+              ...current,
+              ...patch,
+              x: nextX,
+              y: nextY,
+            },
+          };
+        },
+        false,
+        coalesceKey
+      );
     },
     [canvasDims.height, canvasDims.width, updateEditor]
   );
@@ -775,9 +815,11 @@ const GenerateTool: React.FC = () => {
                   max={100}
                   step={1}
                   value={Math.round(activeTransform.x * 100)}
-                  onPointerDown={() => pushUndoSnapshot()}
                   onChange={(e) =>
-                    updateActiveTransform({ x: Number(e.target.value) / 100 })
+                    updateActiveTransform(
+                      { x: Number(e.target.value) / 100 },
+                      `pos-x-${editor.selectedElement}`
+                    )
                   }
                   className="w-full accent-[#16a34a] cursor-pointer"
                 />
@@ -795,9 +837,11 @@ const GenerateTool: React.FC = () => {
                   max={100}
                   step={1}
                   value={Math.round(activeTransform.y * 100)}
-                  onPointerDown={() => pushUndoSnapshot()}
                   onChange={(e) =>
-                    updateActiveTransform({ y: Number(e.target.value) / 100 })
+                    updateActiveTransform(
+                      { y: Number(e.target.value) / 100 },
+                      `pos-y-${editor.selectedElement}`
+                    )
                   }
                   className="w-full accent-[#16a34a] cursor-pointer"
                 />
@@ -815,9 +859,11 @@ const GenerateTool: React.FC = () => {
                   max={180}
                   step={1}
                   value={Math.round(activeTransform.size * 100)}
-                  onPointerDown={() => pushUndoSnapshot()}
                   onChange={(e) =>
-                    updateActiveTransform({ size: Number(e.target.value) / 100 })
+                    updateActiveTransform(
+                      { size: Number(e.target.value) / 100 },
+                      `size-${editor.selectedElement}`
+                    )
                   }
                   className="w-full accent-[#16a34a] cursor-pointer"
                 />
@@ -835,9 +881,11 @@ const GenerateTool: React.FC = () => {
                   max={30}
                   step={1}
                   value={activeTransform.rotation}
-                  onPointerDown={() => pushUndoSnapshot()}
                   onChange={(e) =>
-                    updateActiveTransform({ rotation: Number(e.target.value) })
+                    updateActiveTransform(
+                      { rotation: Number(e.target.value) },
+                      `rotation-${editor.selectedElement}`
+                    )
                   }
                   className="w-full accent-[#16a34a] cursor-pointer"
                 />
@@ -857,9 +905,12 @@ const GenerateTool: React.FC = () => {
                   id="editor-title-color"
                   type="color"
                   value={editor.titleColor}
-                  onFocus={() => pushUndoSnapshot()}
                   onChange={(e) =>
-                    updateEditor((prev) => ({ ...prev, titleColor: e.target.value }))
+                    updateEditor(
+                      (prev) => ({ ...prev, titleColor: e.target.value }),
+                      false,
+                      'title-color'
+                    )
                   }
                   className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent cursor-pointer"
                 />
@@ -876,9 +927,12 @@ const GenerateTool: React.FC = () => {
                   id="editor-outline-color"
                   type="color"
                   value={editor.outlineColor}
-                  onFocus={() => pushUndoSnapshot()}
                   onChange={(e) =>
-                    updateEditor((prev) => ({ ...prev, outlineColor: e.target.value }))
+                    updateEditor(
+                      (prev) => ({ ...prev, outlineColor: e.target.value }),
+                      false,
+                      'outline-color'
+                    )
                   }
                   className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent cursor-pointer"
                 />
@@ -896,9 +950,12 @@ const GenerateTool: React.FC = () => {
                   max={16}
                   step={1}
                   value={editor.outlineWidth}
-                  onPointerDown={() => pushUndoSnapshot()}
                   onChange={(e) =>
-                    updateEditor((prev) => ({ ...prev, outlineWidth: Number(e.target.value) }))
+                    updateEditor(
+                      (prev) => ({ ...prev, outlineWidth: Number(e.target.value) }),
+                      false,
+                      'outline-width'
+                    )
                   }
                   className="w-full accent-[#16a34a] cursor-pointer mt-1"
                 />
@@ -916,9 +973,12 @@ const GenerateTool: React.FC = () => {
                     id="editor-badge-color"
                     type="color"
                     value={editor.badgeColor}
-                    onFocus={() => pushUndoSnapshot()}
                     onChange={(e) =>
-                      updateEditor((prev) => ({ ...prev, badgeColor: e.target.value }))
+                      updateEditor(
+                        (prev) => ({ ...prev, badgeColor: e.target.value }),
+                        false,
+                        'badge-color'
+                      )
                     }
                     className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent cursor-pointer"
                   />
@@ -940,9 +1000,12 @@ const GenerateTool: React.FC = () => {
                   max={20}
                   step={1}
                   value={editor.bgBlur}
-                  onPointerDown={() => pushUndoSnapshot()}
                   onChange={(e) =>
-                    updateEditor((prev) => ({ ...prev, bgBlur: Number(e.target.value) }))
+                    updateEditor(
+                      (prev) => ({ ...prev, bgBlur: Number(e.target.value) }),
+                      false,
+                      'bg-blur'
+                    )
                   }
                   className="w-full accent-[#16a34a] cursor-pointer"
                 />
@@ -960,9 +1023,12 @@ const GenerateTool: React.FC = () => {
                   max={130}
                   step={1}
                   value={editor.bgBrightness}
-                  onPointerDown={() => pushUndoSnapshot()}
                   onChange={(e) =>
-                    updateEditor((prev) => ({ ...prev, bgBrightness: Number(e.target.value) }))
+                    updateEditor(
+                      (prev) => ({ ...prev, bgBrightness: Number(e.target.value) }),
+                      false,
+                      'bg-brightness'
+                    )
                   }
                   className="w-full accent-[#16a34a] cursor-pointer"
                 />
