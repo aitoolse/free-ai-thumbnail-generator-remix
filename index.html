@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Free AI Thumbnail Generator</title>
+    <meta name="description" content="Create viral YouTube thumbnails with AI in seconds. Powered by cutting-edge AI technology to boost your click-through rates.">
+    <meta property="og:title" content="Free AI Thumbnail Generator">
+    <meta property="og:description" content="Create viral YouTube thumbnails with AI in seconds. Powered by cutting-edge AI technology to boost your click-through rates.">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="/index.css">
+    <script>
+      tailwind.config = {
+        darkMode: 'class',
+        theme: {
+          extend: {
+            colors: {
+              brand: 'var(--primary)',
+              'brand-hover': 'var(--primary-dark)',
+              'brand-light': 'var(--primary-light)',
+              bg: 'var(--bg)',
+              'bg-subtle': 'var(--bg-subtle)',
+              text: 'var(--text)',
+              'text-mid': 'var(--text-mid)',
+              border: 'var(--border)',
+              'card-bg': 'var(--card-bg)',
+            },
+            fontFamily: {
+              sans: ['DM Sans', 'sans-serif'],
+              heading: ['Plus Jakarta Sans', 'sans-serif'],
+            },
+            boxShadow: {
+              custom: 'var(--shadow)',
+            },
+            borderRadius: {
+              custom: 'var(--radius)',
+            }
+          }
+        }
+      }
+    </script>
+    <style>
+        body {
+            scroll-behavior: smooth;
+        }
+        .brand-glow {
+            text-shadow: 0 0 15px rgba(22, 163, 74, 0.25);
+        }
+        .brand-shadow {
+            box-shadow: var(--shadow);
+        }
+        .gradient-bg {
+            background: radial-gradient(circle at top right, var(--primary-light) 0%, transparent 40%),
+                        radial-gradient(circle at bottom left, var(--bg-subtle) 0%, transparent 40%);
+        }
+    </style>
+</head>
+<body class="bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 gradient-bg min-h-screen">
+    <div id="root"></div>
+    <script>
+        // Check for saved theme preference
+        if (localStorage.theme === 'dark' || (!('theme' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+            document.documentElement.classList.add('dark')
+        } else {
+            document.documentElement.classList.remove('dark')
+        }
+    </script>
+    <script type="module" src="/index.tsx"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "name": "Free AI Thumbnail Generator",
+  "description": "Create viral YouTube thumbnails with AI in seconds. Powered by cutting-edge AI technology to boost your click-through rates.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}
