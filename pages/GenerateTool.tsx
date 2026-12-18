@@ -14,18 +14,40 @@ import {
   ChevronDown,
   ChevronUp,
   Undo2,
+  Redo2,
   RotateCcw,
   SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Eye,
+  History,
 } from 'lucide-react';
 import { generateThumbnail } from '../services/thumbnailService';
-import { EditorElementId, EditorState, ElementTransform, GenerationParams } from '../types';
+import { removePersonBackground } from '../services/backgroundRemovalService';
+import { analyzeReferenceStyle } from '../utils/referenceAnalyzer';
+import {
+  downscaleImageDataUrl,
+  loadThumbnailHistory,
+  persistThumbnailHistory,
+} from '../utils/historyStorage';
+import {
+  EditorElementId,
+  EditorState,
+  ElementTransform,
+  ExportFormat,
+  GenerationParams,
+  HistoryEntry,
+  ThumbnailVariation,
+} from '../types';
 import {
   createDefaultEditorState,
   ElementBox,
   ensureOverlayFontsLoaded,
+  exportCanvasBlob,
   getCanvasDimensions,
   hitTestElement,
   renderThumbnailCanvas,
+  syncPreviewCanvas,
 } from '../utils/thumbnailCanvas';
 
 const GenerateTool: React.FC = () => {
@@ -41,17 +63,40 @@ const GenerateTool: React.FC = () => {
     visualHook: 'none',
     niche: '',
     aiModel: 'cloudflare-flux-1-schnell',
+    referenceStyleHint: '',
     additionalImages: [],
   });
 
   const [editor, setEditor] = useState<EditorState>(() => createDefaultEditorState());
   const [undoStack, setUndoStack] = useState<EditorState[]>([]);
+  const [redoStack, setRedoStack] = useState<EditorState[]>([]);
 
   const [showMoreOptions, setShowMoreOptions] = useState(false);
+  const [showProTools, setShowProTools] = useState(false);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('png');
+
   const [isGenerating, setIsGenerating] = useState(false);
+  const [generationStatus, setGenerationStatus] = useState<string | null>(null);
   const [generatedImage, setGeneratedImage] = useState<string | null>(null);
+  const [variations, setVariations] = useState<ThumbnailVariation[]>([]);
+  const [activeVariationId, setActiveVariationId] = useState<string | null>(null);
+
   const [error, setError] = useState<string | null>(null);
   const [shareMessage, setShareMessage] = useState<string | null>(null);
+  const [isTextTooSmall, setIsTextTooSmall] = useState(false);
+
+  // Person cutout states
+  const [personOriginalPhoto, setPersonOriginalPhoto] = useState<string | undefined>(undefined);
+  const [personCutoutPhoto, setPersonCutoutPhoto] = useState<string | undefined>(undefined);
+  const [personCutoutStatus, setPersonCutoutStatus] = useState<
+    'idle' | 'processing' | 'ready' | 'error'
+  >('idle');
+  const [personCutoutProgress, setPersonCutoutProgress] = useState<string | null>(null);
+  const [personCutoutError, setPersonCutoutError] = useState<string | null>(null);
+  const [useOriginalPersonFallback, setUseOriginalPersonFallback] = useState(false);
+
+  const [history, setHistory] = useState<HistoryEntry[]>(() => loadThumbnailHistory());
+
   const [dragActive, setDragActive] = useState<{ person: boolean; ref: boolean }>({
     person: false,
     ref: false,
@@ -63,6 +108,8 @@ const GenerateTool: React.FC = () => {
   const [elementBoxes, setElementBoxes] = useState<ElementBox[]>([]);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const feedLargePreviewRef = useRef<HTMLCanvasElement>(null);
+  const feedSmallPreviewRef = useRef<HTMLCanvasElement>(null);
   const boxesRef = useRef<ElementBox[]>([]);
   const dragStateRef = useRef<{
     active: boolean;
@@ -78,12 +125,23 @@ const GenerateTool: React.FC = () => {
   const referencePhotoRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<EditorState>(editor);
   editorRef.current = editor;
+  const cutoutRequestIdRef = useRef(0);
   const sliderCoalesceRef = useRef<{ key: string; timer: number | null }>({
     key: '',
     timer: null,
   });
 
   const canvasDims = getCanvasDimensions(params.aspectRatio);
+  const isProcessingCutout = personCutoutStatus === 'processing';
+  const isBusy = isGenerating || isProcessingCutout;
+
+  // Determine which person image source is active on canvas
+  const activePersonSrc = !editor.personCutoutEnabled
+    ? personOriginalPhoto
+    : personCutoutPhoto || (useOriginalPersonFallback ? personOriginalPhoto : undefined);
+  const activePersonIsCutout = Boolean(
+    editor.personCutoutEnabled && personCutoutPhoto && activePersonSrc === personCutoutPhoto
+  );
 
   useEffect(() => {
     document.title = 'Free AI Thumbnail Generator';
@@ -92,7 +150,7 @@ const GenerateTool: React.FC = () => {
     });
   }, []);
 
-  // Load generated background image into HTMLImageElement
+  // Load generated background image
   useEffect(() => {
     if (!generatedImage) {
       setBgImgElement(null);
@@ -109,9 +167,9 @@ const GenerateTool: React.FC = () => {
     };
   }, [generatedImage]);
 
-  // Load uploaded person photo into HTMLImageElement
+  // Load active person image (cutout or explicit fallback/cutout-off)
   useEffect(() => {
-    if (!params.personPhoto) {
+    if (!activePersonSrc) {
       setPersonImgElement(null);
       setEditor((prev) =>
         prev.selectedElement === 'person' ? { ...prev, selectedElement: 'title' } : prev
@@ -123,38 +181,50 @@ const GenerateTool: React.FC = () => {
     img.onload = () => {
       if (!cancelled) setPersonImgElement(img);
     };
-    img.src = params.personPhoto;
+    img.src = activePersonSrc;
     return () => {
       cancelled = true;
     };
-  }, [params.personPhoto]);
+  }, [activePersonSrc]);
 
-  // Render canvas whenever any visual input or editor setting changes
+  // Render main WYSIWYG canvas + sync readability previews
   const redrawCanvas = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return [];
-    const boxes = renderThumbnailCanvas({
+    const result = renderThumbnailCanvas({
       canvas,
       aspectRatio: params.aspectRatio,
       bgImage: bgImgElement,
       personImage: personImgElement,
+      personIsCutout: activePersonIsCutout,
       titleText: params.thumbnailText,
       badgeText: params.badgeText,
       noText: params.noText,
+      visualHook: params.visualHook,
       editor,
     });
-    boxesRef.current = boxes;
-    setElementBoxes(boxes);
-    return boxes;
+    boxesRef.current = result.boxes;
+    setElementBoxes(result.boxes);
+    setIsTextTooSmall(result.isTextTooSmall);
+
+    if (showProTools) {
+      syncPreviewCanvas(canvas, feedLargePreviewRef.current);
+      syncPreviewCanvas(canvas, feedSmallPreviewRef.current);
+    }
+
+    return result.boxes;
   }, [
     params.aspectRatio,
     params.thumbnailText,
     params.badgeText,
     params.noText,
+    params.visualHook,
     bgImgElement,
     personImgElement,
+    activePersonIsCutout,
     editor,
     fontsLoadedTick,
+    showProTools,
   ]);
 
   useEffect(() => {
@@ -173,6 +243,7 @@ const GenerateTool: React.FC = () => {
     (snapshot?: EditorState) => {
       clearCoalesce();
       setUndoStack((prev) => [...prev.slice(-39), snapshot ?? editorRef.current]);
+      setRedoStack([]);
     },
     [clearCoalesce]
   );
@@ -182,15 +253,27 @@ const GenerateTool: React.FC = () => {
     setUndoStack((prev) => {
       if (prev.length === 0) return prev;
       const previous = prev[prev.length - 1];
+      setRedoStack((r) => [...r.slice(-39), editorRef.current]);
       setEditor(previous);
       return prev.slice(0, -1);
     });
   }, [clearCoalesce]);
 
-  // Ctrl/Cmd + Z keyboard shortcut for Undo
+  const handleRedo = useCallback(() => {
+    clearCoalesce();
+    setRedoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev[prev.length - 1];
+      setUndoStack((u) => [...u.slice(-39), editorRef.current]);
+      setEditor(next);
+      return prev.slice(0, -1);
+    });
+  }, [clearCoalesce]);
+
+  // Ctrl/Cmd + Z (Undo) & Ctrl/Cmd + Shift + Z / Ctrl+Y (Redo)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.key.toLowerCase() !== 'z') return;
+      if (!(e.ctrlKey || e.metaKey)) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -200,14 +283,19 @@ const GenerateTool: React.FC = () => {
       ) {
         return;
       }
-      if (undoStack.length > 0) {
+
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey && undoStack.length > 0) {
         e.preventDefault();
         handleUndo();
+      } else if (((key === 'z' && e.shiftKey) || key === 'y') && redoStack.length > 0) {
+        e.preventDefault();
+        handleRedo();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, undoStack.length]);
+  }, [handleRedo, handleUndo, redoStack.length, undoStack.length]);
 
   const updateEditor = useCallback(
     (
@@ -218,6 +306,7 @@ const GenerateTool: React.FC = () => {
       if (coalesceKey) {
         if (sliderCoalesceRef.current.key !== coalesceKey) {
           setUndoStack((stack) => [...stack.slice(-39), editorRef.current]);
+          setRedoStack([]);
           sliderCoalesceRef.current.key = coalesceKey;
         }
         if (sliderCoalesceRef.current.timer !== null) {
@@ -230,6 +319,7 @@ const GenerateTool: React.FC = () => {
       } else if (recordUndo) {
         clearCoalesce();
         setUndoStack((stack) => [...stack.slice(-39), editorRef.current]);
+        setRedoStack([]);
       }
       setEditor(updater);
     },
@@ -280,6 +370,56 @@ const GenerateTool: React.FC = () => {
   const handleResetLayout = () => {
     pushUndoSnapshot();
     setEditor(createDefaultEditorState());
+  };
+
+  // Run client-side background removal for uploaded person photo
+  const runPersonCutout = useCallback(async (sourceDataUrl: string) => {
+    const reqId = ++cutoutRequestIdRef.current;
+    setPersonCutoutStatus('processing');
+    setPersonCutoutProgress('Removing background… first time may take a moment');
+    setPersonCutoutError(null);
+    setUseOriginalPersonFallback(false);
+    setPersonCutoutPhoto(undefined);
+
+    try {
+      const cutoutDataUrl = await removePersonBackground(sourceDataUrl, (statusText) => {
+        if (cutoutRequestIdRef.current === reqId) {
+          setPersonCutoutProgress(statusText);
+        }
+      });
+      if (cutoutRequestIdRef.current !== reqId) return;
+      setPersonCutoutPhoto(cutoutDataUrl);
+      setPersonCutoutStatus('ready');
+      setPersonCutoutProgress(null);
+      setEditor((prev) => ({
+        ...prev,
+        selectedElement: 'person',
+        personCutoutEnabled: true,
+      }));
+    } catch (err: any) {
+      if (cutoutRequestIdRef.current !== reqId) return;
+      setPersonCutoutStatus('error');
+      setPersonCutoutProgress(null);
+      setPersonCutoutError(
+        err?.message ||
+          'Background removal failed. Please retry or explicitly choose the framed original photo.'
+      );
+    }
+  }, []);
+
+  const handleClearPersonPhoto = () => {
+    cutoutRequestIdRef.current += 1;
+    setPersonOriginalPhoto(undefined);
+    setPersonCutoutPhoto(undefined);
+    setPersonCutoutStatus('idle');
+    setPersonCutoutProgress(null);
+    setPersonCutoutError(null);
+    setUseOriginalPersonFallback(false);
+    setParams((p) => ({ ...p, personPhoto: undefined }));
+  };
+
+  const handleClearReferencePhoto = () => {
+    setParams((p) => ({ ...p, referencePhoto: undefined, referenceStyleHint: '' }));
   };
 
   // Canvas pointer interaction (select & drag)
@@ -334,15 +474,12 @@ const GenerateTool: React.FC = () => {
     const clampedCx = Math.max(halfW, Math.min(canvasDims.width - halfW, rawCx));
     const clampedCy = Math.max(halfH, Math.min(canvasDims.height - halfH, rawCy));
 
-    const normX = clampedCx / canvasDims.width;
-    const normY = clampedCy / canvasDims.height;
-
     setEditor((prev) => ({
       ...prev,
       [drag.elementId]: {
         ...prev[drag.elementId],
-        x: normX,
-        y: normY,
+        x: clampedCx / canvasDims.width,
+        y: clampedCy / canvasDims.height,
       },
     }));
   };
@@ -378,13 +515,19 @@ const GenerateTool: React.FC = () => {
       return;
     }
     const reader = new FileReader();
-    reader.onloadend = () => {
-      setParams((prev) => ({
-        ...prev,
-        [type === 'person' ? 'personPhoto' : 'referencePhoto']: reader.result as string,
-      }));
+    reader.onloadend = async () => {
+      const dataUrl = reader.result as string;
       if (type === 'person') {
-        setEditor((prev) => ({ ...prev, selectedElement: 'person' }));
+        setPersonOriginalPhoto(dataUrl);
+        setParams((prev) => ({ ...prev, personPhoto: dataUrl }));
+        await runPersonCutout(dataUrl);
+      } else {
+        const hint = await analyzeReferenceStyle(dataUrl);
+        setParams((prev) => ({
+          ...prev,
+          referencePhoto: dataUrl,
+          referenceStyleHint: hint,
+        }));
       }
     };
     reader.readAsDataURL(file);
@@ -406,43 +549,215 @@ const GenerateTool: React.FC = () => {
     }
   };
 
-  const handleGenerate = async () => {
+  const saveResultToHistory = useCallback(
+    async (bgDataUrl: string) => {
+      try {
+        const canvas = canvasRef.current;
+        let compositePreview = bgDataUrl;
+        if (canvas) {
+          await ensureOverlayFontsLoaded();
+          const img = await new Promise<HTMLImageElement | null>((resolve) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => resolve(null);
+            el.src = bgDataUrl;
+          });
+          if (img) {
+            renderThumbnailCanvas({
+              canvas,
+              aspectRatio: params.aspectRatio,
+              bgImage: img,
+              personImage: personImgElement,
+              personIsCutout: activePersonIsCutout,
+              titleText: params.thumbnailText,
+              badgeText: params.badgeText,
+              noText: params.noText,
+              visualHook: params.visualHook,
+              editor: editorRef.current,
+            });
+            compositePreview = await downscaleImageDataUrl(
+              canvas.toDataURL('image/jpeg', 0.8),
+              320,
+              'image/jpeg',
+              0.72
+            );
+          }
+        }
+
+        const storedBg = await downscaleImageDataUrl(bgDataUrl, 640, 'image/jpeg', 0.72);
+        const storedCutout = personCutoutPhoto
+          ? await downscaleImageDataUrl(personCutoutPhoto, 400, 'image/png', 0.85)
+          : undefined;
+        const storedOrigPerson =
+          !personCutoutPhoto && useOriginalPersonFallback && personOriginalPhoto
+            ? await downscaleImageDataUrl(personOriginalPhoto, 400, 'image/jpeg', 0.75)
+            : undefined;
+
+        const entry: HistoryEntry = {
+          id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          createdAt: Date.now(),
+          thumbnailPreview: compositePreview,
+          backgroundImage: storedBg,
+          personOriginalPhoto: storedOrigPerson,
+          personCutoutPhoto: storedCutout,
+          params: {
+            videoTitle: params.videoTitle,
+            thumbnailText: params.thumbnailText,
+            badgeText: params.badgeText,
+            customInstruction: params.customInstruction,
+            noText: params.noText,
+            aspectRatio: params.aspectRatio,
+            expression: params.expression,
+            strategy: params.strategy,
+            visualHook: params.visualHook,
+            niche: params.niche,
+            aiModel: params.aiModel,
+            referenceStyleHint: params.referenceStyleHint,
+          },
+          editor: editorRef.current,
+        };
+
+        setHistory((prev) => persistThumbnailHistory([entry, ...prev]));
+      } catch {
+        // Ignore non-critical history save errors
+      }
+    },
+    [
+      activePersonIsCutout,
+      params,
+      personCutoutPhoto,
+      personImgElement,
+      personOriginalPhoto,
+      useOriginalPersonFallback,
+    ]
+  );
+
+  const validateBeforeGenerate = () => {
+    if (isBusy) return false;
     if (
       !params.videoTitle.trim() &&
       !params.thumbnailText.trim() &&
       !params.customInstruction.trim()
     ) {
       setError('Please enter a video title, thumbnail text, or custom instruction.');
-      return;
+      return false;
     }
+    return true;
+  };
+
+  const handleGenerate = async () => {
+    if (!validateBeforeGenerate()) return;
 
     setIsGenerating(true);
+    setGenerationStatus('Generating your thumbnail...');
     setError(null);
     setShareMessage(null);
 
     try {
       const result = await generateThumbnail(params);
+      setVariations([]);
+      setActiveVariationId(null);
       setGeneratedImage(result);
+      await saveResultToHistory(result);
     } catch (err: any) {
       setError(err?.message || 'Image generation is busy right now. Please try again in a moment.');
     } finally {
       setIsGenerating(false);
+      setGenerationStatus(null);
     }
   };
 
-  const exportCanvasToBlob = async (): Promise<Blob | null> => {
+  const handleGenerateVariations = async () => {
+    if (!validateBeforeGenerate()) return;
+
+    setIsGenerating(true);
+    setError(null);
+    setShareMessage(null);
+    setVariations([]);
+    setActiveVariationId(null);
+
+    const collected: ThumbnailVariation[] = [];
+    let failures = 0;
+
+    try {
+      for (let i = 0; i < 3; i++) {
+        setGenerationStatus(`Generating variation ${i + 1} of 3...`);
+        try {
+          const result = await generateThumbnail(params);
+          const item: ThumbnailVariation = {
+            id: `var-${Date.now()}-${i}`,
+            image: result,
+          };
+          collected.push(item);
+          setVariations([...collected]);
+          if (collected.length === 1) {
+            setGeneratedImage(result);
+            setActiveVariationId(item.id);
+          }
+        } catch {
+          failures += 1;
+        }
+      }
+
+      if (collected.length === 0) {
+        setError('Image generation is busy right now. Please try again in a moment.');
+      } else {
+        if (failures > 0) {
+          setError(
+            `Generated ${collected.length} of 3 variations (${failures} failed). Select a variation below or retry.`
+          );
+        }
+        await saveResultToHistory(collected[0].image);
+      }
+    } finally {
+      setIsGenerating(false);
+      setGenerationStatus(null);
+    }
+  };
+
+  const handleRestoreHistory = (entry: HistoryEntry) => {
+    pushUndoSnapshot();
+    setParams((prev) => ({
+      ...prev,
+      ...entry.params,
+      personPhoto: entry.personCutoutPhoto || entry.personOriginalPhoto,
+      referencePhoto: undefined,
+      additionalImages: [],
+    }));
+    setPersonCutoutPhoto(entry.personCutoutPhoto);
+    setPersonOriginalPhoto(entry.personOriginalPhoto || entry.personCutoutPhoto);
+    setPersonCutoutStatus(entry.personCutoutPhoto ? 'ready' : 'idle');
+    setPersonCutoutError(null);
+    setUseOriginalPersonFallback(Boolean(!entry.personCutoutPhoto && entry.personOriginalPhoto));
+    setEditor(entry.editor);
+    setVariations([]);
+    setActiveVariationId(null);
+    setGeneratedImage(entry.backgroundImage);
+    setError(null);
+    setShareMessage(null);
+  };
+
+  const handleDeleteHistoryItem = (id: string) => {
+    setHistory((prev) => persistThumbnailHistory(prev.filter((item) => item.id !== id)));
+  };
+
+  const handleClearHistory = () => {
+    setHistory(persistThumbnailHistory([]));
+  };
+
+  const exportCurrentCanvas = async (format: ExportFormat): Promise<Blob | null> => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
     await ensureOverlayFontsLoaded();
     redrawCanvas();
-    return new Promise((resolve) => {
-      canvas.toBlob((blob) => resolve(blob), 'image/png');
-    });
+    return await exportCanvasBlob(canvas, format);
   };
 
-  const handleDownload = async (): Promise<boolean> => {
+  const handleDownload = async (formatOverride?: ExportFormat): Promise<boolean> => {
+    if (isBusy) return false;
+    const fmt = formatOverride || exportFormat;
     try {
-      const blob = await exportCanvasToBlob();
+      const blob = await exportCurrentCanvas(fmt);
       if (!blob) {
         setError('Could not download the generated thumbnail. Please try again.');
         return false;
@@ -450,7 +765,7 @@ const GenerateTool: React.FC = () => {
       const objectUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objectUrl;
-      a.download = `ai-thumbnail-${canvasDims.width}x${canvasDims.height}.png`;
+      a.download = `ai-thumbnail-${canvasDims.width}x${canvasDims.height}.${fmt}`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -464,16 +779,18 @@ const GenerateTool: React.FC = () => {
   };
 
   const handleShare = async () => {
+    if (isBusy) return;
     setShareMessage(null);
 
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
-        const blob = await exportCanvasToBlob();
+        const blob = await exportCurrentCanvas(exportFormat);
         if (blob) {
+          const mime = exportFormat === 'png' ? 'image/png' : 'image/jpeg';
           const file = new File(
             [blob],
-            `ai-thumbnail-${canvasDims.width}x${canvasDims.height}.png`,
-            { type: 'image/png' }
+            `ai-thumbnail-${canvasDims.width}x${canvasDims.height}.${exportFormat}`,
+            { type: mime }
           );
           if (navigator.canShare && navigator.canShare({ files: [file] })) {
             await navigator.share({
@@ -510,7 +827,7 @@ const GenerateTool: React.FC = () => {
       // Fall through to download fallback
     }
 
-    const downloaded = await handleDownload();
+    const downloaded = await handleDownload(exportFormat);
     if (downloaded) {
       setError(null);
       setShareMessage('Thumbnail downloaded');
@@ -522,11 +839,16 @@ const GenerateTool: React.FC = () => {
     .split(/\s+/)
     .filter((w) => w.length > 0).length;
 
-  const hasAttachedReferences = Boolean(params.personPhoto || params.referencePhoto);
+  const hasPersonAttached = Boolean(personOriginalPhoto || personCutoutPhoto);
+  const hasAttachedPreviews = Boolean(activePersonSrc || params.referencePhoto);
   const activeTransform = editor[editor.selectedElement];
   const selectedBox = elementBoxes.find((b) => b.id === editor.selectedElement);
-
   const isPortrait = canvasDims.height > canvasDims.width;
+
+  const feedLargeW = isPortrait ? 180 : 320;
+  const feedLargeH = Math.round((feedLargeW * canvasDims.height) / canvasDims.width);
+  const feedSmallW = isPortrait ? 94 : 168;
+  const feedSmallH = Math.round((feedSmallW * canvasDims.height) / canvasDims.width);
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 py-6 md:py-8 flex flex-col">
@@ -543,7 +865,7 @@ const GenerateTool: React.FC = () => {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* RESULT CANVAS + ADJUST THUMBNAIL EDITOR (Left) */}
+        {/* RESULT CANVAS + EDITOR + PRO TOOLS (Left) */}
         <div className="lg:col-span-7 flex flex-col gap-4">
           {/* Locked Aspect Ratio Canvas Frame */}
           <div className="w-full flex justify-center">
@@ -576,7 +898,7 @@ const GenerateTool: React.FC = () => {
               )}
 
               {/* Selection outline overlay (HTML only, never exported) */}
-              {selectedBox && !isGenerating && (
+              {selectedBox && !isBusy && (
                 <div
                   className="absolute pointer-events-none border-2 border-brand/90 rounded-md shadow-[0_0_0_1px_rgba(255,255,255,0.6)]"
                   style={{
@@ -589,8 +911,8 @@ const GenerateTool: React.FC = () => {
                 />
               )}
 
-              {/* Generating overlay */}
-              {isGenerating && (
+              {/* Generating or Cutout Processing Overlay */}
+              {(isGenerating || isProcessingCutout) && (
                 <div
                   className="absolute inset-0 bg-slate-950/75 backdrop-blur-sm flex flex-col items-center justify-center p-6 z-10 text-center"
                   role="status"
@@ -598,7 +920,9 @@ const GenerateTool: React.FC = () => {
                 >
                   <Loader2 className="w-10 h-10 text-brand animate-spin mb-4" />
                   <h2 className="text-white font-bold text-lg">
-                    Generating your thumbnail...
+                    {isProcessingCutout
+                      ? personCutoutProgress || 'Removing background… first time may take a moment'
+                      : generationStatus || 'Generating your thumbnail...'}
                   </h2>
                   <div className="w-48 h-1.5 bg-slate-800 rounded-full mt-4 overflow-hidden">
                     <div className="h-full bg-brand w-1/2 animate-pulse rounded-full"></div>
@@ -608,19 +932,81 @@ const GenerateTool: React.FC = () => {
             </div>
           </div>
 
+          {/* Person Cutout Error Banner (with Retry + explicit framed fallback) */}
+          {personCutoutStatus === 'error' && personCutoutError && (
+            <div
+              role="alert"
+              className="p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl text-xs text-amber-900 dark:text-amber-200 flex flex-col gap-3"
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <span>{personCutoutError}</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => personOriginalPhoto && runPersonCutout(personOriginalPhoto)}
+                  className="px-3 py-1.5 bg-brand text-white rounded-lg font-bold hover:bg-brand-hover transition-colors"
+                >
+                  Retry cutout
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseOriginalPersonFallback(true);
+                    setPersonCutoutError(null);
+                    setPersonCutoutStatus('idle');
+                    setEditor((prev) => ({
+                      ...prev,
+                      selectedElement: 'person',
+                      personCutoutEnabled: false,
+                    }));
+                  }}
+                  className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-100 rounded-lg font-bold hover:bg-amber-100 dark:hover:bg-slate-700 transition-colors"
+                >
+                  Use original photo (framed)
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Readability warning if auto-fit had to shrink text heavily */}
+          {!params.noText && (isTextTooSmall || wordCount > 6) && (
+            <div className="px-4 py-2.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-amber-500" />
+              <span>
+                Long titles shrink to fit safe margins — keep thumbnail text to 3–4 words for best mobile readability.
+              </span>
+            </div>
+          )}
+
           {/* Export / Action Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                onClick={handleDownload}
-                disabled={isGenerating}
-                className="bg-brand text-white px-4 py-2.5 rounded-xl font-bold text-sm flex items-center hover:bg-brand-hover transition-colors disabled:opacity-60"
+                onClick={() => handleDownload()}
+                disabled={isBusy}
+                className="bg-brand text-white px-4 py-2.5 rounded-xl font-bold text-sm flex items-center hover:bg-brand-hover transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 <Download className="w-4 h-4 mr-2" /> Download
               </button>
+
+              <label htmlFor="export-format" className="sr-only">
+                Download format
+              </label>
+              <select
+                id="export-format"
+                value={exportFormat}
+                onChange={(e) => setExportFormat(e.target.value as ExportFormat)}
+                className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 outline-none focus:border-brand"
+              >
+                <option value="png">PNG</option>
+                <option value="jpg">JPG</option>
+              </select>
+
               <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                PNG - {canvasDims.width} x {canvasDims.height}
+                {exportFormat.toUpperCase()} - {canvasDims.width} x {canvasDims.height}
               </span>
             </div>
 
@@ -629,8 +1015,8 @@ const GenerateTool: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleGenerate}
-                  disabled={isGenerating}
-                  className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 px-4 py-2.5 rounded-xl font-bold text-sm flex items-center hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-60"
+                  disabled={isBusy}
+                  className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 px-4 py-2.5 rounded-xl font-bold text-sm flex items-center hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <RefreshCw className="w-4 h-4 mr-2" /> Regenerate
                 </button>
@@ -638,9 +1024,9 @@ const GenerateTool: React.FC = () => {
               <button
                 type="button"
                 onClick={handleShare}
-                disabled={isGenerating}
+                disabled={isBusy}
                 aria-label="Share thumbnail"
-                className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 p-2.5 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-60"
+                className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 p-2.5 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                 title="Share"
               >
                 <Share2 className="w-4 h-4" />
@@ -648,7 +1034,7 @@ const GenerateTool: React.FC = () => {
             </div>
           </div>
 
-          {shareMessage && !isGenerating && (
+          {shareMessage && !isBusy && (
             <div
               role="status"
               aria-live="polite"
@@ -669,25 +1055,64 @@ const GenerateTool: React.FC = () => {
             </div>
           )}
 
-          {/* Uploaded Reference Previews beside the result */}
-          {hasAttachedReferences && (
+          {/* Variations Selector Strip (shown when variations exist) */}
+          {variations.length > 0 && (
+            <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+              <div className="text-xs font-bold text-slate-700 dark:text-slate-200 mb-3 flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-brand" />
+                Choose Variation ({variations.length})
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                {variations.map((v, idx) => {
+                  const selected = activeVariationId === v.id;
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveVariationId(v.id);
+                        setGeneratedImage(v.image);
+                      }}
+                      className={`relative rounded-xl overflow-hidden border-2 transition-all aspect-video bg-slate-900 ${
+                        selected
+                          ? 'border-brand ring-2 ring-brand/30'
+                          : 'border-slate-200 dark:border-slate-700 hover:border-brand/60'
+                      }`}
+                    >
+                      <img
+                        src={v.image}
+                        alt={`Background variation ${idx + 1}`}
+                        className="w-full h-full object-cover"
+                      />
+                      <span className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded bg-black/70 text-white text-[10px] font-bold">
+                        Option {idx + 1}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Uploaded Reference & Subject Previews beside the result */}
+          {hasAttachedPreviews && (
             <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
               <div className="text-xs font-bold text-slate-600 dark:text-slate-300 mb-3 flex items-center gap-2">
                 <ImageIcon className="w-4 h-4 text-brand" />
-                Attached Images (Preview)
+                Attached Images
               </div>
               <div className="flex flex-wrap gap-3">
-                {params.personPhoto && (
-                  <div className="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700">
+                {activePersonSrc && (
+                  <div className="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800">
                     <img
-                      src={params.personPhoto}
-                      alt="Uploaded subject preview"
-                      className="w-full h-full object-cover"
+                      src={activePersonSrc}
+                      alt={activePersonIsCutout ? 'Person cutout preview' : 'Subject photo preview'}
+                      className="w-full h-full object-contain"
                     />
                     <button
                       type="button"
                       aria-label="Remove subject photo"
-                      onClick={() => setParams((p) => ({ ...p, personPhoto: undefined }))}
+                      onClick={handleClearPersonPhoto}
                       className="absolute top-1 right-1 p-1 bg-red-500 text-white rounded-full hover:bg-red-600 transition-colors shadow"
                     >
                       <X className="w-3 h-3" />
@@ -698,13 +1123,16 @@ const GenerateTool: React.FC = () => {
                   <div className="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700">
                     <img
                       src={params.referencePhoto}
-                      alt="Uploaded style reference preview"
+                      alt="Style reference preview"
                       className="w-full h-full object-cover"
                     />
+                    <span className="absolute bottom-0 inset-x-0 bg-black/70 text-white text-[9px] text-center py-0.5 font-semibold">
+                      Style ref
+                    </span>
                     <button
                       type="button"
                       aria-label="Remove reference photo"
-                      onClick={() => setParams((p) => ({ ...p, referencePhoto: undefined }))}
+                      onClick={handleClearReferencePhoto}
                       className="absolute top-1 right-1 p-1 bg-red-500 text-white rounded-full hover:bg-red-600 transition-colors shadow"
                     >
                       <X className="w-3 h-3" />
@@ -736,6 +1164,14 @@ const GenerateTool: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={handleRedo}
+                  disabled={redoStack.length === 0}
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors"
+                >
+                  <Redo2 className="w-3.5 h-3.5" /> Redo
+                </button>
+                <button
+                  type="button"
                   onClick={handleResetLayout}
                   className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center gap-1.5 transition-colors"
                 >
@@ -744,7 +1180,7 @@ const GenerateTool: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleGenerate}
-                  disabled={isGenerating}
+                  disabled={isBusy}
                   className="px-3 py-1.5 rounded-lg text-xs font-bold bg-brand/10 text-brand border border-brand/20 hover:bg-brand/20 disabled:opacity-50 flex items-center gap-1.5 transition-colors"
                 >
                   <RefreshCw className="w-3.5 h-3.5" /> Regenerate variation
@@ -784,7 +1220,7 @@ const GenerateTool: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  disabled={!params.personPhoto}
+                  disabled={!activePersonSrc}
                   onClick={() => updateEditor((prev) => ({ ...prev, selectedElement: 'person' }))}
                   aria-pressed={editor.selectedElement === 'person'}
                   className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-colors border disabled:opacity-45 disabled:cursor-not-allowed ${
@@ -986,6 +1422,101 @@ const GenerateTool: React.FC = () => {
               )}
             </div>
 
+            {/* Person Cutout Controls (when a person photo is uploaded) */}
+            {hasPersonAttached && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800 items-center">
+                <div className="flex items-center justify-between p-2.5 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700">
+                  <label
+                    htmlFor="editor-person-cutout"
+                    className="text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer select-none"
+                  >
+                    Person cutout
+                  </label>
+                  <input
+                    id="editor-person-cutout"
+                    type="checkbox"
+                    checked={editor.personCutoutEnabled}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      updateEditor((prev) => ({ ...prev, personCutoutEnabled: next }), true);
+                      if (next && !personCutoutPhoto && personOriginalPhoto && !isProcessingCutout) {
+                        runPersonCutout(personOriginalPhoto);
+                      }
+                    }}
+                    className="h-4 w-4 accent-[#16a34a] rounded cursor-pointer"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="editor-person-outline-color"
+                    className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Person outline colour
+                  </label>
+                  <input
+                    id="editor-person-outline-color"
+                    type="color"
+                    value={editor.personOutlineColor}
+                    onChange={(e) =>
+                      updateEditor(
+                        (prev) => ({ ...prev, personOutlineColor: e.target.value }),
+                        false,
+                        'person-outline-color'
+                      )
+                    }
+                    className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent cursor-pointer"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    <label htmlFor="editor-person-outline-width">Person outline width</label>
+                    <span className="text-slate-500">{editor.personOutlineWidth}px</span>
+                  </div>
+                  <input
+                    id="editor-person-outline-width"
+                    type="range"
+                    min={0}
+                    max={16}
+                    step={1}
+                    value={editor.personOutlineWidth}
+                    onChange={(e) =>
+                      updateEditor(
+                        (prev) => ({ ...prev, personOutlineWidth: Number(e.target.value) }),
+                        false,
+                        'person-outline-width'
+                      )
+                    }
+                    className="w-full accent-[#16a34a] cursor-pointer"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    <label htmlFor="editor-person-shadow">Person shadow</label>
+                    <span className="text-slate-500">{editor.personShadowStrength}%</span>
+                  </div>
+                  <input
+                    id="editor-person-shadow"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={editor.personShadowStrength}
+                    onChange={(e) =>
+                      updateEditor(
+                        (prev) => ({ ...prev, personShadowStrength: Number(e.target.value) }),
+                        false,
+                        'person-shadow'
+                      )
+                    }
+                    className="w-full accent-[#16a34a] cursor-pointer"
+                  />
+                </div>
+              </div>
+            )}
+
             {/* Background Adjustments & Guides */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 border-t border-slate-100 dark:border-slate-800">
               <div>
@@ -1089,6 +1620,135 @@ const GenerateTool: React.FC = () => {
               </div>
             </div>
           </section>
+
+          {/* Progressive Disclosure: Pro tools (Readability preview & History) */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+            <button
+              type="button"
+              id="pro-tools-toggle"
+              aria-expanded={showProTools}
+              aria-controls="pro-tools-panel"
+              onClick={() => setShowProTools((prev) => !prev)}
+              className="w-full px-5 py-4 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+            >
+              <span className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Eye className="w-4 h-4 text-brand" />
+                Pro tools (readability preview &amp; history{history.length > 0 ? ` · ${history.length}` : ''})
+              </span>
+              <span className="flex items-center gap-1.5 text-xs font-bold text-brand">
+                {showProTools ? (
+                  <>
+                    Hide <ChevronUp className="w-4 h-4" />
+                  </>
+                ) : (
+                  <>
+                    Show <ChevronDown className="w-4 h-4" />
+                  </>
+                )}
+              </span>
+            </button>
+
+            {showProTools && (
+              <div
+                id="pro-tools-panel"
+                className="px-5 pb-5 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-6"
+              >
+                {/* Small-size YouTube Feed Readability Preview */}
+                <div>
+                  <h3 className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-3">
+                    YouTube Feed Readability Preview (without guides)
+                  </h3>
+                  <div className="flex flex-wrap items-end gap-4">
+                    <div>
+                      <div className="text-[11px] text-slate-500 mb-1">
+                        Feed Card ({feedLargeW}×{feedLargeH})
+                      </div>
+                      <canvas
+                        ref={feedLargePreviewRef}
+                        width={feedLargeW}
+                        height={feedLargeH}
+                        className="rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm block bg-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500 mb-1">
+                        Sidebar / Mobile ({feedSmallW}×{feedSmallH})
+                      </div>
+                      <canvas
+                        ref={feedSmallPreviewRef}
+                        width={feedSmallW}
+                        height={feedSmallH}
+                        className="rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm block bg-slate-900"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* History with re-edit */}
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <History className="w-4 h-4 text-brand" />
+                      Saved History ({history.length}/12)
+                    </h3>
+                    {history.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearHistory}
+                        className="text-xs font-bold text-red-500 hover:text-red-600 transition-colors"
+                      >
+                        Clear history
+                      </button>
+                    )}
+                  </div>
+
+                  {history.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      Generated thumbnails are saved here automatically so you can restore and re-edit them later.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      {history.map((item) => (
+                        <div
+                          key={item.id}
+                          className="group relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleRestoreHistory(item)}
+                            className="w-full text-left block"
+                            title="Restore for re-editing"
+                          >
+                            <img
+                              src={item.thumbnailPreview}
+                              alt={item.params.thumbnailText || item.params.videoTitle || 'Saved thumbnail'}
+                              className="w-full aspect-video object-cover"
+                            />
+                            <div className="p-2 bg-white dark:bg-slate-900">
+                              <div className="text-[11px] font-bold text-slate-800 dark:text-slate-100 truncate">
+                                {item.params.thumbnailText || item.params.videoTitle || 'Untitled thumbnail'}
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                {item.params.aspectRatio} · Click to edit
+                              </div>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Delete history item"
+                            onClick={() => handleDeleteHistoryItem(item.id)}
+                            className="absolute top-1.5 right-1.5 p-1 bg-black/70 text-white rounded-full hover:bg-red-600 transition-colors"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* CONFIGURATION PANEL (Right) */}
@@ -1210,23 +1870,39 @@ const GenerateTool: React.FC = () => {
                 </select>
               </div>
 
-              {/* Generate Button */}
-              <button
-                type="button"
-                disabled={isGenerating}
-                onClick={handleGenerate}
-                className="w-full py-4 bg-brand text-white rounded-xl font-bold text-sm hover:bg-brand-hover transition-all shadow-custom flex items-center justify-center disabled:opacity-70 disabled:cursor-not-allowed mt-2"
-              >
-                {isGenerating ? (
-                  <>
-                    <Loader2 className="w-5 h-5 animate-spin mr-2" /> Generating...
-                  </>
-                ) : (
-                  <>
-                    <Zap className="w-5 h-5 mr-2" /> Generate Thumbnail
-                  </>
-                )}
-              </button>
+              {/* Generate + Create 3 Variations */}
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleGenerate}
+                  className="w-full py-4 bg-brand text-white rounded-xl font-bold text-sm hover:bg-brand-hover transition-all shadow-custom flex items-center justify-center disabled:opacity-70 disabled:cursor-not-allowed"
+                >
+                  {isGenerating ? (
+                    <>
+                      <Loader2 className="w-5 h-5 animate-spin mr-2" />{' '}
+                      {generationStatus || 'Generating...'}
+                    </>
+                  ) : isProcessingCutout ? (
+                    <>
+                      <Loader2 className="w-5 h-5 animate-spin mr-2" /> Removing background...
+                    </>
+                  ) : (
+                    <>
+                      <Zap className="w-5 h-5 mr-2" /> Generate Thumbnail
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleGenerateVariations}
+                  className="w-full py-2.5 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-xs hover:border-brand transition-colors flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  <Sparkles className="w-4 h-4 text-brand" /> Create 3 variations
+                </button>
+              </div>
 
               {error && (
                 <div
@@ -1241,7 +1917,7 @@ const GenerateTool: React.FC = () => {
                     <button
                       type="button"
                       onClick={handleGenerate}
-                      disabled={isGenerating}
+                      disabled={isBusy}
                       className="px-3 py-1.5 bg-red-600 text-white rounded-lg font-bold hover:bg-red-700 transition-colors"
                     >
                       Retry
@@ -1315,7 +1991,7 @@ const GenerateTool: React.FC = () => {
                     id="custom-instruction"
                     maxLength={500}
                     className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:border-brand focus:ring-1 focus:ring-brand outline-none transition-colors resize-y min-h-[80px]"
-                    placeholder="e.g., Bright clean desk setup, soft daylight, surprised creator..."
+                    placeholder="e.g., Bright clean desk setup, soft daylight, financial desk..."
                     value={params.customInstruction}
                     onChange={(e) =>
                       setParams((p) => ({ ...p, customInstruction: e.target.value }))
@@ -1329,7 +2005,7 @@ const GenerateTool: React.FC = () => {
                     htmlFor="facial-expression"
                     className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
                   >
-                    Facial Expression
+                    Facial Expression {hasPersonAttached ? '(used when no subject photo uploaded)' : ''}
                   </label>
                   <select
                     id="facial-expression"
@@ -1434,14 +2110,14 @@ const GenerateTool: React.FC = () => {
                   </select>
                 </div>
 
-                {/* Reference / Additional Images */}
+                {/* Subject / Person Image Upload (auto background removal) */}
                 <div className="space-y-4">
                   <div>
                     <label
                       htmlFor="person-photo-input"
                       className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
                     >
-                      Subject / Person Image (Optional — placed on canvas)
+                      Subject / Person Image (Optional — auto background removal cutout)
                     </label>
                     <div
                       onDragEnter={(e) => handleDrag(e, 'person')}
@@ -1455,11 +2131,18 @@ const GenerateTool: React.FC = () => {
                           : 'border-slate-200 dark:border-slate-700 hover:border-brand bg-slate-50/30 dark:bg-slate-800/20'
                       }`}
                     >
-                      {params.personPhoto ? (
-                        <div className="w-36 aspect-square relative rounded-xl overflow-hidden">
+                      {isProcessingCutout ? (
+                        <div className="text-center px-4">
+                          <Loader2 className="w-7 h-7 text-brand animate-spin mx-auto mb-2" />
+                          <span className="text-xs font-bold text-slate-700 dark:text-slate-200 block">
+                            {personCutoutProgress || 'Removing background… first time may take a moment'}
+                          </span>
+                        </div>
+                      ) : activePersonSrc || personOriginalPhoto ? (
+                        <div className="w-36 aspect-square relative rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800">
                           <img
-                            src={params.personPhoto}
-                            className="w-full h-full object-cover"
+                            src={activePersonSrc || personOriginalPhoto}
+                            className="w-full h-full object-contain"
                             alt="Subject preview"
                           />
                           <button
@@ -1467,7 +2150,7 @@ const GenerateTool: React.FC = () => {
                             aria-label="Remove subject photo"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setParams((p) => ({ ...p, personPhoto: undefined }));
+                              handleClearPersonPhoto();
                             }}
                             className="absolute top-2 right-2 p-1.5 bg-red-500 text-white rounded-full hover:bg-red-600 transition-colors shadow-lg"
                           >
@@ -1494,6 +2177,7 @@ const GenerateTool: React.FC = () => {
                     </div>
                   </div>
 
+                  {/* Reference Thumbnail Image (Style & Palette only) */}
                   <div>
                     <label
                       htmlFor="reference-photo-input"
@@ -1525,7 +2209,7 @@ const GenerateTool: React.FC = () => {
                             aria-label="Remove reference photo"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setParams((p) => ({ ...p, referencePhoto: undefined }));
+                              handleClearReferencePhoto();
                             }}
                             className="absolute top-2 right-2 p-1.5 bg-red-500 text-white rounded-full hover:bg-red-600 transition-colors shadow-lg"
                           >
@@ -1550,6 +2234,11 @@ const GenerateTool: React.FC = () => {
                         onChange={(e) => handleFileUpload(e, 'ref')}
                       />
                     </div>
+                    {params.referenceStyleHint && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
+                        Extracted style guidance: {params.referenceStyleHint}
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>

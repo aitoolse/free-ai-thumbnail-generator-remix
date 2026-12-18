@@ -1,3 +1,5 @@
+export type ExportFormat = 'png' | 'jpg';
+
 export interface GenerationParams {
   videoTitle: string;
   thumbnailText: string;
@@ -12,6 +14,7 @@ export interface GenerationParams {
   aiModel?: string;
   personPhoto?: string;
   referencePhoto?: string;
+  referenceStyleHint?: string;
   additionalImages: string[];
 }
 
@@ -37,4 +40,24 @@ export interface EditorState {
   bgBrightness: number;
   bgFit: 'fill' | 'fit';
   showSafeGuides: boolean;
+  personCutoutEnabled: boolean;
+  personOutlineColor: string;
+  personOutlineWidth: number;
+  personShadowStrength: number; // 0..100
+}
+
+export interface ThumbnailVariation {
+  id: string;
+  image: string;
+}
+
+export interface HistoryEntry {
+  id: string;
+  createdAt: number;
+  thumbnailPreview: string;
+  backgroundImage: string | null;
+  personOriginalPhoto?: string;
+  personCutoutPhoto?: string;
+  params: Omit<GenerationParams, 'personPhoto' | 'referencePhoto' | 'additionalImages'>;
+  editor: EditorState;
 }

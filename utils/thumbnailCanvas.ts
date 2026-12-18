@@ -1,4 +1,4 @@
-import { EditorElementId, EditorState, ElementTransform } from '../types';
+import { EditorElementId, EditorState, ElementTransform, ExportFormat } from '../types';
 
 export const OVERLAY_FONT_STACK = '"Hind Siliguri", "Noto Sans Bengali", sans-serif';
 
@@ -20,7 +20,7 @@ export function createDefaultEditorState(): EditorState {
     selectedElement: 'title',
     title: { x: 0.30, y: 0.54, size: 1.0, rotation: 0 },
     badge: { x: 0.22, y: 0.20, size: 1.0, rotation: 0 },
-    person: { x: 0.74, y: 0.54, size: 1.0, rotation: 0 },
+    person: { x: 0.77, y: 0.62, size: 1.0, rotation: 0 },
     titleColor: '#FFD400',
     outlineColor: '#000000',
     outlineWidth: 8,
@@ -29,6 +29,10 @@ export function createDefaultEditorState(): EditorState {
     bgBrightness: 100,
     bgFit: 'fill',
     showSafeGuides: true,
+    personCutoutEnabled: true,
+    personOutlineColor: '#ffffff',
+    personOutlineWidth: 4,
+    personShadowStrength: 55,
   };
 }
 
@@ -52,6 +56,11 @@ export interface ElementBox {
   width: number;
   height: number;
   rotation: number;
+}
+
+export interface RenderResult {
+  boxes: ElementBox[];
+  isTextTooSmall: boolean;
 }
 
 function getRotatedBounds(w: number, h: number, rotationDeg: number): { bw: number; bh: number } {
@@ -82,6 +91,20 @@ function clampCenter(
   };
 }
 
+function splitGraphemes(text: string): string[] {
+  const IntlAny = Intl as unknown as {
+    Segmenter?: new (
+      locale: string,
+      opts: { granularity: string }
+    ) => { segment: (s: string) => Iterable<{ segment: string }> };
+  };
+  if (typeof Intl !== 'undefined' && IntlAny.Segmenter) {
+    const segmenter = new IntlAny.Segmenter('bn', { granularity: 'grapheme' });
+    return Array.from(segmenter.segment(text), (s) => s.segment);
+  }
+  return Array.from(text);
+}
+
 function wrapLines(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -101,14 +124,13 @@ function wrapLines(
       const testW = ctx.measureText(testLine).width;
       if (testW <= maxWidth || !current) {
         if (ctx.measureText(word).width > maxWidth && !current) {
-          // Break single very long word by characters
           let chunk = '';
-          for (const ch of Array.from(word)) {
-            const nextChunk = chunk + ch;
+          for (const g of splitGraphemes(word)) {
+            const nextChunk = chunk + g;
             if (ctx.measureText(nextChunk).width > maxWidth && chunk) {
               lines.push(chunk);
               maxLineWidth = Math.max(maxLineWidth, ctx.measureText(chunk).width);
-              chunk = ch;
+              chunk = g;
             } else {
               chunk = nextChunk;
             }
@@ -142,7 +164,10 @@ function fitTitleLayout(
   const safeW = canvasW * 0.90;
   const safeH = canvasH * 0.86;
   const baseBlockRatio = canvasW >= canvasH ? 0.52 : 0.84;
-  const targetMaxWidth = Math.min(safeW, canvasW * baseBlockRatio * Math.max(0.85, Math.min(1.45, sizeMultiplier)));
+  const targetMaxWidth = Math.min(
+    safeW,
+    canvasW * baseBlockRatio * Math.max(0.85, Math.min(1.45, sizeMultiplier))
+  );
 
   const maxFontSize = Math.round(Math.min(canvasW, canvasH) * 0.125 * sizeMultiplier);
   let fontSize = Math.max(20, maxFontSize);
@@ -167,8 +192,16 @@ function fitTitleLayout(
   const paddingY = 12;
   const boxW = Math.min(safeW, Math.max(80, maxLineWidth + paddingX * 2));
   const boxH = Math.max(lineHeight + paddingY * 2, lines.length * lineHeight + paddingY * 2);
+  const minReadableSize = Math.round(Math.min(canvasW, canvasH) * 0.044);
 
-  return { fontSize, lines, lineHeight, boxW, boxH };
+  return {
+    fontSize,
+    lines,
+    lineHeight,
+    boxW,
+    boxH,
+    isTextTooSmall: fontSize < minReadableSize,
+  };
 }
 
 function drawRoundedRectPath(
@@ -193,26 +226,167 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
+function drawVisualHook(
+  ctx: CanvasRenderingContext2D,
+  hook: string | undefined,
+  canvasW: number,
+  canvasH: number
+) {
+  if (!hook || hook === 'none') return;
+
+  if (hook === 'glow') {
+    ctx.save();
+    const gx = canvasW * 0.75;
+    const gy = canvasH * 0.52;
+    const radius = Math.min(canvasW, canvasH) * 0.45;
+    const grad = ctx.createRadialGradient(gx, gy, radius * 0.08, gx, gy, radius);
+    grad.addColorStop(0, 'rgba(250, 204, 21, 0.42)');
+    grad.addColorStop(0.5, 'rgba(22, 163, 74, 0.22)');
+    grad.addColorStop(1, 'rgba(22, 163, 74, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, canvasW, canvasH);
+    ctx.restore();
+    return;
+  }
+
+  if (hook === 'circle') {
+    ctx.save();
+    const cx = canvasW * 0.75;
+    const cy = canvasH * 0.48;
+    const rx = Math.min(canvasW, canvasH) * 0.23;
+    const ry = rx * 0.92;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+    ctx.shadowBlur = 12;
+    ctx.lineWidth = Math.max(6, Math.round(Math.min(canvasW, canvasH) * 0.012));
+    ctx.strokeStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, -0.08, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.shadowBlur = 0;
+    ctx.lineWidth = Math.max(2, Math.round(Math.min(canvasW, canvasH) * 0.004));
+    ctx.strokeStyle = '#facc15';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx + 5, ry + 5, -0.08, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  if (hook === 'arrow') {
+    ctx.save();
+    const scale = Math.min(canvasW, canvasH) / 720;
+    const startX = canvasW * 0.46;
+    const startY = canvasH * 0.68;
+    const endX = canvasW * 0.64;
+    const endY = canvasH * 0.46;
+
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+    ctx.shadowBlur = 12 * scale;
+    ctx.shadowOffsetY = 4 * scale;
+
+    // Curved thick shaft
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 22 * scale;
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.quadraticCurveTo(canvasW * 0.52, canvasH * 0.5, endX - 18 * scale, endY + 12 * scale);
+    ctx.stroke();
+
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 14 * scale;
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.quadraticCurveTo(canvasW * 0.52, canvasH * 0.5, endX - 18 * scale, endY + 12 * scale);
+    ctx.stroke();
+
+    // Arrowhead
+    const angle = Math.atan2(endY - canvasH * 0.5, endX - canvasW * 0.52);
+    const headLen = 38 * scale;
+    ctx.translate(endX, endY);
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.moveTo(10 * scale, 0);
+    ctx.lineTo(-headLen, -headLen * 0.62);
+    ctx.lineTo(-headLen * 0.72, 0);
+    ctx.lineTo(-headLen, headLen * 0.62);
+    ctx.closePath();
+    ctx.lineWidth = 6 * scale;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+    ctx.fillStyle = '#ef4444';
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawCutoutOutline(
+  ctx: CanvasRenderingContext2D,
+  personImage: HTMLImageElement,
+  drawW: number,
+  drawH: number,
+  outlineColor: string,
+  outlineWidth: number
+) {
+  if (outlineWidth <= 0) return;
+
+  const pad = Math.ceil(outlineWidth + 4);
+  const offW = Math.max(1, Math.round(drawW + pad * 2));
+  const offH = Math.max(1, Math.round(drawH + pad * 2));
+  const scratch = document.createElement('canvas');
+  scratch.width = offW;
+  scratch.height = offH;
+  const sctx = scratch.getContext('2d');
+  if (!sctx) return;
+
+  sctx.drawImage(personImage, pad, pad, drawW, drawH);
+  sctx.globalCompositeOperation = 'source-in';
+  sctx.fillStyle = outlineColor;
+  sctx.fillRect(0, 0, offW, offH);
+
+  ctx.save();
+  ctx.shadowColor = outlineColor;
+  ctx.shadowBlur = Math.max(2, outlineWidth * 1.4);
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+
+  const steps = 12;
+  for (let i = 0; i < steps; i++) {
+    const theta = (i / steps) * Math.PI * 2;
+    const ox = Math.cos(theta) * outlineWidth;
+    const oy = Math.sin(theta) * outlineWidth;
+    ctx.drawImage(scratch, -drawW / 2 - pad + ox, -drawH / 2 - pad + oy, offW, offH);
+  }
+  ctx.restore();
+}
+
 export interface RenderCanvasParams {
   canvas: HTMLCanvasElement;
   aspectRatio: string;
   bgImage: HTMLImageElement | null;
   personImage: HTMLImageElement | null;
+  personIsCutout: boolean;
   titleText: string;
   badgeText: string;
   noText: boolean;
+  visualHook?: string;
   editor: EditorState;
 }
 
-export function renderThumbnailCanvas(params: RenderCanvasParams): ElementBox[] {
+export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult {
   const {
     canvas,
     aspectRatio,
     bgImage,
     personImage,
+    personIsCutout,
     titleText,
     badgeText,
     noText,
+    visualHook,
     editor,
   } = params;
 
@@ -221,7 +395,7 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): ElementBox[] 
   if (canvas.height !== canvasH) canvas.height = canvasH;
 
   const ctx = canvas.getContext('2d');
-  if (!ctx) return [];
+  if (!ctx) return { boxes: [], isTextTooSmall: false };
 
   ctx.clearRect(0, 0, canvasW, canvasH);
   const boxes: ElementBox[] = [];
@@ -237,7 +411,6 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): ElementBox[] 
 
   if (bgImage && bgImage.naturalWidth > 0 && bgImage.naturalHeight > 0) {
     if (editor.bgFit === 'fit') {
-      // Blurred/darkened backdrop behind contain-fitted image
       const coverScale = Math.max(
         (canvasW + bleed * 2) / bgImage.naturalWidth,
         (canvasH + bleed * 2) / bgImage.naturalHeight
@@ -259,7 +432,6 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): ElementBox[] 
       const fh = bgImage.naturalHeight * containScale;
       ctx.drawImage(bgImage, (canvasW - fw) / 2, (canvasH - fh) / 2, fw, fh);
     } else {
-      // Fill (cover-crop centred)
       const scale = Math.max(
         (canvasW + bleed * 2) / bgImage.naturalWidth,
         (canvasH + bleed * 2) / bgImage.naturalHeight
@@ -269,7 +441,6 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): ElementBox[] 
       ctx.drawImage(bgImage, (canvasW - dw) / 2, (canvasH - dh) / 2, dw, dh);
     }
   } else {
-    // Clean placeholder backdrop for live preview before generation
     const grad = ctx.createLinearGradient(0, 0, canvasW, canvasH);
     grad.addColorStop(0, '#0f172a');
     grad.addColorStop(0.55, '#132a22');
@@ -295,39 +466,79 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): ElementBox[] 
   // Always reset filter before foreground elements
   ctx.filter = 'none';
 
-  // 2. Person / Subject image layer
+  // 2. Visual Hook layer (glow behind person; arrow/circle cleanly on canvas)
+  if (visualHook === 'glow') {
+    drawVisualHook(ctx, visualHook, canvasW, canvasH);
+  }
+
+  // 3. Person / Subject image layer (transparent cutout or explicit framed fallback)
   if (personImage && personImage.naturalWidth > 0 && personImage.naturalHeight > 0) {
-    const maxBoxW = canvasW * 0.38 * editor.person.size;
-    const maxBoxH = canvasH * 0.74 * editor.person.size;
+    const maxBoxW = canvasW * (personIsCutout ? 0.42 : 0.38) * editor.person.size;
+    const maxBoxH = canvasH * (personIsCutout ? 0.86 : 0.74) * editor.person.size;
     const imgScale = Math.min(
       maxBoxW / personImage.naturalWidth,
       maxBoxH / personImage.naturalHeight
     );
     const drawW = Math.min(canvasW * 0.92, personImage.naturalWidth * imgScale);
-    const drawH = Math.min(canvasH * 0.92, personImage.naturalHeight * imgScale);
+    const drawH = Math.min(canvasH * 0.94, personImage.naturalHeight * imgScale);
 
     const { cx, cy } = clampCenter(editor.person, drawW, drawH, canvasW, canvasH);
+    const shadowAlpha = Math.max(0, Math.min(1, editor.personShadowStrength / 100));
 
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate((editor.person.rotation * Math.PI) / 180);
 
-    // Subtle drop shadow
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-    ctx.shadowBlur = 24;
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 10;
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.01)';
-    drawRoundedRectPath(ctx, -drawW / 2, -drawH / 2, drawW, drawH, 24);
-    ctx.fill();
+    if (personIsCutout) {
+      // Outline / glow around transparent silhouette
+      drawCutoutOutline(
+        ctx,
+        personImage,
+        drawW,
+        drawH,
+        editor.personOutlineColor,
+        editor.personOutlineWidth
+      );
 
-    // Clipped rounded image
-    ctx.shadowColor = 'transparent';
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
-    drawRoundedRectPath(ctx, -drawW / 2, -drawH / 2, drawW, drawH, 24);
-    ctx.clip();
-    ctx.drawImage(personImage, -drawW / 2, -drawH / 2, drawW, drawH);
+      // Soft drop shadow on person silhouette
+      if (shadowAlpha > 0.01) {
+        ctx.shadowColor = `rgba(0, 0, 0, ${(0.55 * shadowAlpha).toFixed(2)})`;
+        ctx.shadowBlur = Math.round(28 * shadowAlpha);
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = Math.round(10 * shadowAlpha);
+      }
+      ctx.drawImage(personImage, -drawW / 2, -drawH / 2, drawW, drawH);
+    } else {
+      // Explicit framed fallback / cutout disabled
+      if (shadowAlpha > 0.01) {
+        ctx.shadowColor = `rgba(0, 0, 0, ${(0.5 * shadowAlpha).toFixed(2)})`;
+        ctx.shadowBlur = Math.round(24 * shadowAlpha);
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = Math.round(10 * shadowAlpha);
+      }
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.01)';
+      drawRoundedRectPath(ctx, -drawW / 2, -drawH / 2, drawW, drawH, 24);
+      ctx.fill();
+
+      ctx.save();
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      drawRoundedRectPath(ctx, -drawW / 2, -drawH / 2, drawW, drawH, 24);
+      ctx.clip();
+      ctx.drawImage(personImage, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx.restore();
+
+      if (editor.personOutlineWidth > 0) {
+        ctx.shadowColor = 'transparent';
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = editor.personOutlineColor;
+        ctx.lineWidth = editor.personOutlineWidth;
+        drawRoundedRectPath(ctx, -drawW / 2, -drawH / 2, drawW, drawH, 24);
+        ctx.stroke();
+      }
+    }
+
     ctx.restore();
 
     boxes.push({
@@ -340,7 +551,12 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): ElementBox[] 
     });
   }
 
-  // 3. Badge overlay layer
+  // Visual Hook arrow/circle above background/person, behind text overlays
+  if (visualHook && visualHook !== 'glow' && visualHook !== 'none') {
+    drawVisualHook(ctx, visualHook, canvasW, canvasH);
+  }
+
+  // 4. Badge overlay layer
   const cleanBadge = badgeText.trim();
   if (!noText && cleanBadge) {
     const safeW = canvasW * 0.90;
@@ -390,11 +606,13 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): ElementBox[] 
     });
   }
 
-  // 4. Title overlay layer
+  // 5. Title overlay layer
+  let isTextTooSmall = false;
   const cleanTitle = titleText.trim();
   if (!noText && cleanTitle) {
     ctx.save();
     const layout = fitTitleLayout(ctx, cleanTitle, editor.title.size, canvasW, canvasH);
+    isTextTooSmall = layout.isTextTooSmall;
     const { cx, cy } = clampCenter(editor.title, layout.boxW, layout.boxH, canvasW, canvasH);
 
     ctx.translate(cx, cy);
@@ -413,7 +631,6 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): ElementBox[] 
       const line = layout.lines[i];
       const ly = startY + i * layout.lineHeight;
 
-      // Subtle shadow for depth
       ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
       ctx.shadowBlur = 12;
       ctx.shadowOffsetY = 4;
@@ -442,7 +659,7 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): ElementBox[] 
     });
   }
 
-  return boxes;
+  return { boxes, isTextTooSmall };
 }
 
 export function hitTestElement(
@@ -450,7 +667,6 @@ export function hitTestElement(
   px: number,
   py: number
 ): EditorElementId | null {
-  // Check top-most drawn elements in reverse render order (title -> badge -> person)
   for (let i = boxes.length - 1; i >= 0; i--) {
     const b = boxes[i];
     const rad = (-b.rotation * Math.PI) / 180;
@@ -458,12 +674,40 @@ export function hitTestElement(
     const dy = py - b.cy;
     const localX = dx * Math.cos(rad) - dy * Math.sin(rad);
     const localY = dx * Math.sin(rad) + dy * Math.cos(rad);
-    if (
-      Math.abs(localX) <= b.width / 2 + 8 &&
-      Math.abs(localY) <= b.height / 2 + 8
-    ) {
+    if (Math.abs(localX) <= b.width / 2 + 8 && Math.abs(localY) <= b.height / 2 + 8) {
       return b.id;
     }
   }
   return null;
+}
+
+export function exportCanvasBlob(
+  canvas: HTMLCanvasElement,
+  format: ExportFormat
+): Promise<Blob | null> {
+  if (format === 'png') {
+    return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/png'));
+  }
+
+  // Opaque canvas for JPG export at quality 0.92
+  const temp = document.createElement('canvas');
+  temp.width = canvas.width;
+  temp.height = canvas.height;
+  const tctx = temp.getContext('2d');
+  if (!tctx) return Promise.resolve(null);
+  tctx.fillStyle = '#0f172a';
+  tctx.fillRect(0, 0, temp.width, temp.height);
+  tctx.drawImage(canvas, 0, 0);
+  return new Promise((resolve) => temp.toBlob((blob) => resolve(blob), 'image/jpeg', 0.92));
+}
+
+export function syncPreviewCanvas(
+  sourceCanvas: HTMLCanvasElement,
+  targetCanvas: HTMLCanvasElement | null
+): void {
+  if (!targetCanvas || sourceCanvas.width === 0 || sourceCanvas.height === 0) return;
+  const ctx = targetCanvas.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+  ctx.drawImage(sourceCanvas, 0, 0, targetCanvas.width, targetCanvas.height);
 }

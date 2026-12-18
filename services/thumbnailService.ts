@@ -16,6 +16,7 @@ export const generateThumbnail = async (params: GenerationParams): Promise<strin
       strategy: params.strategy,
       visualHook: params.visualHook,
       niche: params.niche,
+      referenceStyleHint: params.referenceStyleHint || '',
       hasSubjectImage: Boolean(params.personPhoto),
       hasReferenceImage: Boolean(params.referencePhoto),
     }),
