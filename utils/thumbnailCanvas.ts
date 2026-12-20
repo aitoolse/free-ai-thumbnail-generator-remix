@@ -5,9 +5,121 @@ import {
   ElementTransform,
   ExportFormat,
   GenerationParams,
+  TextStylePresetId,
+  TitleFontId,
 } from '../types';
 
 export const OVERLAY_FONT_STACK = '"Hind Siliguri", "Noto Sans Bengali", sans-serif';
+
+export interface FontChoice {
+  id: TitleFontId;
+  label: string;
+  weight: string;
+  stack: string;
+  loadSpec: string;
+}
+
+export const FONT_CHOICES: FontChoice[] = [
+  {
+    id: 'hind-siliguri',
+    label: 'Hind Siliguri (Bangla + Bold)',
+    weight: '700',
+    stack: '"Hind Siliguri", "Noto Sans Bengali", sans-serif',
+    loadSpec: '700 48px "Hind Siliguri"',
+  },
+  {
+    id: 'anton',
+    label: 'Anton (YouTube Impact)',
+    weight: '400',
+    stack: '"Anton", "Hind Siliguri", "Noto Sans Bengali", sans-serif',
+    loadSpec: '400 48px "Anton"',
+  },
+  {
+    id: 'bebas-neue',
+    label: 'Bebas Neue (Tall Headline)',
+    weight: '400',
+    stack: '"Bebas Neue", "Hind Siliguri", "Noto Sans Bengali", sans-serif',
+    loadSpec: '400 48px "Bebas Neue"',
+  },
+  {
+    id: 'oswald',
+    label: 'Oswald (Modern Condensed)',
+    weight: '700',
+    stack: '"Oswald", "Hind Siliguri", "Noto Sans Bengali", sans-serif',
+    loadSpec: '700 48px "Oswald"',
+  },
+  {
+    id: 'poppins',
+    label: 'Poppins (Clean Geometric)',
+    weight: '800',
+    stack: '"Poppins", "Hind Siliguri", "Noto Sans Bengali", sans-serif',
+    loadSpec: '800 48px "Poppins"',
+  },
+];
+
+export function getTitleFontConfig(fontId?: TitleFontId): FontChoice {
+  return FONT_CHOICES.find((f) => f.id === fontId) || FONT_CHOICES[0];
+}
+
+export interface TextStylePreset {
+  id: TextStylePresetId;
+  label: string;
+  titleFont: TitleFontId;
+  titleColor: string;
+  outlineColor: string;
+  outlineWidth: number;
+  titleSize: number;
+  titleGlowColor?: string;
+}
+
+export const TEXT_STYLE_PRESETS: TextStylePreset[] = [
+  {
+    id: 'bold-pop',
+    label: 'Bold Pop',
+    titleFont: 'anton',
+    titleColor: '#FFD400',
+    outlineColor: '#000000',
+    outlineWidth: 9,
+    titleSize: 1.06,
+  },
+  {
+    id: 'clean-modern',
+    label: 'Clean Modern',
+    titleFont: 'poppins',
+    titleColor: '#FFFFFF',
+    outlineColor: '#0f172a',
+    outlineWidth: 6,
+    titleSize: 1.0,
+  },
+  {
+    id: 'neon-glow',
+    label: 'Neon Glow',
+    titleFont: 'oswald',
+    titleColor: '#22d3ee',
+    outlineColor: '#090d16',
+    outlineWidth: 7,
+    titleSize: 1.04,
+    titleGlowColor: 'rgba(34, 211, 238, 0.72)',
+  },
+  {
+    id: 'bangla-bold',
+    label: 'Bangla Bold',
+    titleFont: 'hind-siliguri',
+    titleColor: '#FFD400',
+    outlineColor: '#000000',
+    outlineWidth: 8,
+    titleSize: 1.05,
+  },
+  {
+    id: 'outline-heavy',
+    label: 'Outline Heavy',
+    titleFont: 'bebas-neue',
+    titleColor: '#FFFFFF',
+    outlineColor: '#000000',
+    outlineWidth: 13,
+    titleSize: 1.08,
+  },
+];
 
 export const CANVAS_DIMENSIONS: Record<string, { width: number; height: number }> = {
   '16:9': { width: 1280, height: 720 },
@@ -544,14 +656,19 @@ export function autoComposeEditorState(
     params.strategy === 'fomo' && tpl.id === 'general' ? '#dc2626' : tpl.badgeColor;
 
   const base = options.baseEditor;
+  const keepPresetColors = Boolean(base?.textStylePreset);
+  const titleFont = base?.titleFont ?? 'hind-siliguri';
   return {
     selectedElement: base?.selectedElement || 'title',
     title: titleTransform,
     badge: badgeTransform,
     person: personTransform,
-    titleColor: tpl.titleColor,
-    outlineColor: tpl.outlineColor,
-    outlineWidth: tpl.outlineWidth,
+    titleColor: keepPresetColors && base ? base.titleColor : tpl.titleColor,
+    outlineColor: keepPresetColors && base ? base.outlineColor : tpl.outlineColor,
+    outlineWidth: keepPresetColors && base ? base.outlineWidth : tpl.outlineWidth,
+    titleFont,
+    textStylePreset: base?.textStylePreset,
+    titleGlowColor: base?.titleGlowColor,
     badgeColor,
     bgBlur: base?.bgBlur ?? 0,
     bgBrightness: base?.bgBrightness ?? 100,
@@ -575,6 +692,7 @@ export function createDefaultEditorState(): EditorState {
     titleColor: '#FFD400',
     outlineColor: '#000000',
     outlineWidth: 8,
+    titleFont: 'hind-siliguri',
     badgeColor: '#16a34a',
     bgBlur: 0,
     bgBrightness: 100,
@@ -593,7 +711,7 @@ export async function ensureOverlayFontsLoaded(): Promise<void> {
   if (typeof document === 'undefined' || !('fonts' in document)) return;
   try {
     await Promise.all([
-      document.fonts.load('700 48px "Hind Siliguri"'),
+      ...FONT_CHOICES.map((f) => document.fonts.load(f.loadSpec)),
       document.fonts.load('700 32px "Noto Sans Bengali"'),
       document.fonts.ready,
     ]);
@@ -742,7 +860,8 @@ function fitTitleLayout(
   sizeMultiplier: number,
   canvasW: number,
   canvasH: number,
-  hasPerson: boolean
+  hasPerson: boolean,
+  fontChoice: FontChoice
 ) {
   const safeW = canvasW * 0.90; // stays inside 5% left + 5% right safe guides
   const safeH = canvasH * 0.84; // stays inside 5% top + bottom + duration margin
@@ -774,7 +893,7 @@ function fitTitleLayout(
 
   // Target <= 3 lines first down to 24px, then allow wrapping further only if needed
   while (fontSize >= 24) {
-    ctx.font = `700 ${fontSize}px ${OVERLAY_FONT_STACK}`;
+    ctx.font = `${fontChoice.weight} ${fontSize}px ${fontChoice.stack}`;
     const wrapped = wrapLines(ctx, text, targetMaxWidth);
     lines = wrapped.lines;
     maxLineWidth = wrapped.maxLineWidth;
@@ -789,7 +908,7 @@ function fitTitleLayout(
   if (fontSize < 24) {
     fontSize = 24;
     while (fontSize >= 18) {
-      ctx.font = `700 ${fontSize}px ${OVERLAY_FONT_STACK}`;
+      ctx.font = `${fontChoice.weight} ${fontSize}px ${fontChoice.stack}`;
       const wrapped = wrapLines(ctx, text, targetMaxWidth);
       lines = wrapped.lines;
       maxLineWidth = wrapped.maxLineWidth;
@@ -1411,13 +1530,15 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
   let isTextTooSmall = false;
   if (hasTitle) {
     ctx.save();
+    const fontChoice = getTitleFontConfig(editor.titleFont);
     const layout = fitTitleLayout(
       ctx,
       cleanTitle,
       editor.title.size,
       canvasW,
       canvasH,
-      hasPerson
+      hasPerson,
+      fontChoice
     );
     isTextTooSmall = layout.isTextTooSmall;
     const clampedTitle = clampCenter(
@@ -1441,7 +1562,7 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
     ctx.translate(cx, cy);
     ctx.rotate((editor.title.rotation * Math.PI) / 180);
 
-    ctx.font = `700 ${layout.fontSize}px ${OVERLAY_FONT_STACK}`;
+    ctx.font = `${fontChoice.weight} ${layout.fontSize}px ${fontChoice.stack}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
@@ -1454,9 +1575,9 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
       const line = layout.lines[i];
       const ly = startY + i * layout.lineHeight;
 
-      ctx.shadowColor = `rgba(0, 0, 0, ${titleShadowAlpha})`;
-      ctx.shadowBlur = 14;
-      ctx.shadowOffsetY = 4;
+      ctx.shadowColor = editor.titleGlowColor || `rgba(0, 0, 0, ${titleShadowAlpha})`;
+      ctx.shadowBlur = editor.titleGlowColor ? 24 : 14;
+      ctx.shadowOffsetY = editor.titleGlowColor ? 0 : 4;
 
       if (effectiveOutlineWidth > 0) {
         ctx.strokeStyle = editor.outlineColor;
@@ -1464,9 +1585,15 @@ export function renderThumbnailCanvas(params: RenderCanvasParams): RenderResult 
         ctx.strokeText(line, 0, ly);
       }
 
-      ctx.shadowColor = 'transparent';
-      ctx.shadowBlur = 0;
-      ctx.shadowOffsetY = 0;
+      if (editor.titleGlowColor) {
+        ctx.shadowColor = editor.titleGlowColor;
+        ctx.shadowBlur = 18;
+        ctx.shadowOffsetY = 0;
+      } else {
+        ctx.shadowColor = 'transparent';
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+      }
       ctx.fillStyle = editor.titleColor;
       ctx.fillText(line, 0, ly);
     }
@@ -1534,3 +1661,255 @@ export function syncPreviewCanvas(
   ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
   ctx.drawImage(sourceCanvas, 0, 0, targetCanvas.width, targetCanvas.height);
 }
+
+const QUICK_STOPWORDS = new Set([
+  'the',
+  'a',
+  'an',
+  'and',
+  'or',
+  'but',
+  'of',
+  'in',
+  'on',
+  'at',
+  'to',
+  'for',
+  'with',
+  'from',
+  'by',
+  'about',
+  'into',
+  'is',
+  'are',
+  'was',
+  'were',
+  'be',
+  'this',
+  'that',
+  'these',
+  'those',
+  'how',
+  'why',
+  'what',
+  'when',
+  'where',
+  'who',
+  'your',
+  'my',
+  'our',
+  'you',
+  'full',
+  'complete',
+  'guide',
+  'tutorial',
+  'explained',
+  'video',
+  'review',
+  'এবং',
+  'ও',
+  'কিন্তু',
+  'যে',
+  'কিভাবে',
+  'কীভাবে',
+  'কেন',
+  'কোন',
+  'কী',
+  'কি',
+  'সম্পূর্ণ',
+  'গাইড',
+  'ভিডিও',
+  'জন্য',
+  'থেকে',
+  'নিয়ে',
+  'নিয়ে',
+  'করবেন',
+  'হবে',
+  'হলো',
+  'একটি',
+  'সব',
+  'এই',
+]);
+
+export function deriveQuickModeOverlay(
+  videoTitle: string,
+  niche?: string
+): { thumbnailText: string; badgeText: string } {
+  const raw = videoTitle.trim();
+  if (!raw) return { thumbnailText: '', badgeText: '' };
+
+  const hasBangla = /[\u0980-\u09FF]/.test(raw);
+  const rawWords = raw
+    .replace(/[|•—–:;!?.,'"“”‘’()[\]{}]/g, ' ')
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter(Boolean);
+
+  const meaningful = rawWords.filter(
+    (w) => !QUICK_STOPWORDS.has(w.toLowerCase())
+  );
+  const chosenPool = meaningful.length >= 2 ? meaningful : rawWords;
+  const picked = chosenPool.slice(0, Math.min(4, Math.max(2, chosenPool.length)));
+
+  const formattedWords = picked.map((word) => {
+    if (/[\u0980-\u09FF]/.test(word)) {
+      return word;
+    }
+    return word.toUpperCase();
+  });
+
+  const thumbnailText = formattedWords.slice(0, 4).join(' ');
+
+  const tpl = resolveAutoTemplate({
+    videoTitle: raw,
+    niche: niche || '',
+    customInstruction: '',
+  });
+  const lower = `${raw} ${niche || ''}`.toLowerCase();
+  const isMovie = /\b(avengers|doomsday|superhero|marvel|dc|movie|film|cinema|trailer|post-credit)\b/i.test(
+    lower
+  );
+
+  let badgeText = '';
+  if (hasBangla) {
+    if (isMovie) badgeText = 'বড় টুইস্ট';
+    else if (tpl.id === 'finance') badgeText = 'সতর্কতা';
+    else if (tpl.id === 'tech') badgeText = 'রিভিউ';
+    else if (tpl.id === 'gaming') badgeText = 'প্রো প্লে';
+    else if (tpl.id === 'food') badgeText = 'সহজ রেসিপি';
+    else if (tpl.id === 'education') badgeText = 'টিপস';
+    else badgeText = 'নতুন ভিডিও';
+  } else {
+    if (isMovie) badgeText = 'EXPLAINED';
+    else if (tpl.id === 'finance') badgeText = '2026 ALERT';
+    else if (tpl.id === 'tech') badgeText = 'TESTED';
+    else if (tpl.id === 'gaming') badgeText = 'PRO PLAY';
+    else if (tpl.id === 'food') badgeText = 'EASY';
+    else if (tpl.id === 'education') badgeText = 'FULL GUIDE';
+    else badgeText = 'MUST WATCH';
+  }
+
+  return { thumbnailText, badgeText };
+}
+
+export interface CtrScoreInput {
+  thumbnailText: string;
+  badgeText: string;
+  noText: boolean;
+  hasCutoutPerson: boolean;
+  aiPerson: boolean;
+  visualHook?: string;
+  titleColor: string;
+  outlineColor: string;
+  outlineWidth: number;
+  isTextTooSmall: boolean;
+}
+
+export interface CtrScoreResult {
+  score: number;
+  tier: 'Strong' | 'Good' | 'Needs polish';
+  tips: string[];
+}
+
+export function computeCtrScore(input: CtrScoreInput): CtrScoreResult {
+  let score = 15; // Base composition credit
+  const tips: string[] = [];
+
+  const titleWords = input.thumbnailText.trim().split(/\s+/).filter(Boolean).length;
+  const badgeWords = input.badgeText.trim().split(/\s+/).filter(Boolean).length;
+  const hasPerson = input.hasCutoutPerson || input.aiPerson;
+  const hasTitle = !input.noText && titleWords > 0;
+  const hasBadge = !input.noText && badgeWords > 0;
+  const hasHook = Boolean(input.visualHook && input.visualHook !== 'none');
+
+  // 1. Overlay word count
+  if (input.noText) {
+    score += 12;
+  } else if (titleWords >= 2 && titleWords <= 4) {
+    score += 24;
+  } else if (titleWords === 1 || (titleWords >= 5 && titleWords <= 6)) {
+    score += 15;
+    if (titleWords > 4) tips.push('Shorten overlay to 3–4 words for faster reading');
+  } else if (titleWords > 6) {
+    score += 5;
+    tips.push('Shorten overlay to 3 words');
+  } else {
+    tips.push('Add 2–4 punchy overlay words');
+  }
+
+  // 2. Title / outline contrast
+  if (!input.noText) {
+    const titleLum = hexToRelativeLuminance(input.titleColor);
+    const outLum = hexToRelativeLuminance(input.outlineColor);
+    const contrast = (Math.max(titleLum, outLum) + 0.05) / (Math.min(titleLum, outLum) + 0.05);
+    if (contrast >= 5.0 && input.outlineWidth >= 6) {
+      score += 18;
+    } else if (contrast >= 3.0 && input.outlineWidth >= 3) {
+      score += 11;
+      tips.push('Increase outline width to 6px+ for stronger contrast');
+    } else {
+      score += 4;
+      tips.push('Increase outline for contrast');
+    }
+  } else {
+    score += 10;
+  }
+
+  // 3. Badge presence & brevity
+  if (!input.noText) {
+    if (hasBadge && badgeWords <= 3) {
+      score += 12;
+    } else if (hasBadge) {
+      score += 6;
+      tips.push('Keep badge text to 1–2 words');
+    } else {
+      tips.push('Add a short badge (e.g. NEW or 2026)');
+    }
+  } else {
+    score += 6;
+  }
+
+  // 4. AI person or cutout presence
+  if (hasPerson) {
+    score += 20;
+  } else {
+    tips.push('Turn on AI person or upload a subject photo');
+  }
+
+  // 5. Visual hook
+  if (hasHook) {
+    score += 10;
+  } else if (!(hasPerson && hasTitle && hasBadge)) {
+    tips.push('Add a visual hook (Arrow, Circle, or Glow)');
+  }
+
+  // 6. Clutter check (max 3 foreground elements)
+  const rawForegroundCount =
+    (hasPerson ? 1 : 0) + (hasTitle ? 1 : 0) + (hasBadge ? 1 : 0) + (hasHook ? 1 : 0);
+  if (rawForegroundCount > 3) {
+    score -= 7;
+    tips.push('Too many foreground elements — keep either Badge or Hook');
+  }
+
+  // 7. Small-size readability
+  if (!input.noText) {
+    if (!input.isTextTooSmall && titleWords > 0) {
+      score += 11;
+    } else if (input.isTextTooSmall) {
+      tips.push('Increase Title size or shorten text for mobile feed');
+    }
+  } else {
+    score += 8;
+  }
+
+  const clamped = Math.max(0, Math.min(100, Math.round(score)));
+  const tier: CtrScoreResult['tier'] =
+    clamped >= 80 ? 'Strong' : clamped >= 58 ? 'Good' : 'Needs polish';
+
+  return {
+    score: clamped,
+    tier,
+    tips: tips.slice(0, 4),
+  };
+}
+

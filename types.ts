@@ -1,5 +1,16 @@
 export type ExportFormat = 'png' | 'jpg';
 
+export type AiEmotionPreset = 'Shocked' | 'Pointing' | 'Excited';
+
+export type TitleFontId = 'hind-siliguri' | 'anton' | 'bebas-neue' | 'oswald' | 'poppins';
+
+export type TextStylePresetId =
+  | 'bold-pop'
+  | 'clean-modern'
+  | 'neon-glow'
+  | 'bangla-bold'
+  | 'outline-heavy';
+
 export interface GenerationParams {
   videoTitle: string;
   thumbnailText: string;
@@ -7,6 +18,8 @@ export interface GenerationParams {
   customInstruction: string;
   noText: boolean;
   aspectRatio: string;
+  aiPerson: boolean;
+  aiEmotion: AiEmotionPreset;
   expression: string;
   strategy?: 'curiosity' | 'before_after' | 'comparison' | 'fomo';
   visualHook?: string;
@@ -44,6 +57,9 @@ export interface EditorState {
   titleColor: string;
   outlineColor: string;
   outlineWidth: number;
+  titleFont?: TitleFontId;
+  textStylePreset?: TextStylePresetId;
+  titleGlowColor?: string;
   badgeColor: string;
   bgBlur: number;
   bgBrightness: number;

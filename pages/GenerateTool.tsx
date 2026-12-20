@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import {
   Upload,
   X,
@@ -21,6 +21,8 @@ import {
   Trash2,
   Eye,
   History,
+  UserCheck,
+  TrendingUp,
 } from 'lucide-react';
 import { generateThumbnail } from '../services/thumbnailService';
 import { removePersonBackground } from '../services/backgroundRemovalService';
@@ -31,25 +33,164 @@ import {
   persistThumbnailHistory,
 } from '../utils/historyStorage';
 import {
+  AiEmotionPreset,
   EditorElementId,
   EditorState,
   ElementTransform,
   ExportFormat,
   GenerationParams,
   HistoryEntry,
+  TextStylePresetId,
   ThumbnailVariation,
+  TitleFontId,
 } from '../types';
 import {
   autoComposeEditorState,
+  computeCtrScore,
   createDefaultEditorState,
+  deriveQuickModeOverlay,
   ElementBox,
   ensureOverlayFontsLoaded,
   exportCanvasBlob,
+  FONT_CHOICES,
   getCanvasDimensions,
   hitTestElement,
   renderThumbnailCanvas,
   syncPreviewCanvas,
+  TEXT_STYLE_PRESETS,
 } from '../utils/thumbnailCanvas';
+
+interface NichePresetConfig {
+  id: string;
+  label: string;
+  niche: string;
+  strategy: GenerationParams['strategy'];
+  visualHook: string;
+  expression: string;
+  aiEmotion: AiEmotionPreset;
+  titleColor: string;
+  outlineColor: string;
+  badgeColor: string;
+  badgeSuggestion: string;
+  customInstruction: string;
+}
+
+const NICHE_PRESETS: NichePresetConfig[] = [
+  {
+    id: 'Movie',
+    label: 'Movie',
+    niche: 'Movie',
+    strategy: 'curiosity',
+    visualHook: 'glow',
+    expression: 'Shocking Surprise',
+    aiEmotion: 'Shocked',
+    titleColor: '#FFD400',
+    outlineColor: '#000000',
+    badgeColor: '#dc2626',
+    badgeSuggestion: 'EXPLAINED',
+    customInstruction: 'Dramatic cinema spotlight, dark moody backdrop, glowing sparks',
+  },
+  {
+    id: 'Finance',
+    label: 'Finance',
+    niche: 'Finance & Crypto',
+    strategy: 'fomo',
+    visualHook: 'arrow',
+    expression: 'Confident Authority',
+    aiEmotion: 'Pointing',
+    titleColor: '#FFD400',
+    outlineColor: '#000000',
+    badgeColor: '#16a34a',
+    badgeSuggestion: '2026',
+    customInstruction: 'Clean financial desk with rising chart backdrop and crisp daylight',
+  },
+  {
+    id: 'Tech',
+    label: 'Tech',
+    niche: 'Tech Review',
+    strategy: 'comparison',
+    visualHook: 'circle',
+    expression: 'Intense Curiosity',
+    aiEmotion: 'Pointing',
+    titleColor: '#FFFFFF',
+    outlineColor: '#020617',
+    badgeColor: '#0284c7',
+    badgeSuggestion: 'TESTED',
+    customInstruction: 'Modern minimalist desk with sleek smartphone and studio rim lighting',
+  },
+  {
+    id: 'Gaming',
+    label: 'Gaming',
+    niche: 'Gaming',
+    strategy: 'curiosity',
+    visualHook: 'glow',
+    expression: 'Warm Enthusiasm',
+    aiEmotion: 'Excited',
+    titleColor: '#FFD400',
+    outlineColor: '#090d16',
+    badgeColor: '#7c3aed',
+    badgeSuggestion: 'PRO PLAY',
+    customInstruction: 'Atmospheric gaming setup with controller, mechanical keyboard, rim light',
+  },
+  {
+    id: 'Cooking',
+    label: 'Cooking',
+    niche: 'Cooking',
+    strategy: 'before_after',
+    visualHook: 'arrow',
+    expression: 'Warm Enthusiasm',
+    aiEmotion: 'Excited',
+    titleColor: '#FFFFFF',
+    outlineColor: '#1c1917',
+    badgeColor: '#ea580c',
+    badgeSuggestion: 'EASY',
+    customInstruction: 'Warm rustic kitchen counter, steaming artisanal dish bowl, fresh herbs',
+  },
+  {
+    id: 'Education',
+    label: 'Education',
+    niche: 'Educational & Documentary',
+    strategy: 'curiosity',
+    visualHook: 'arrow',
+    expression: 'Confident Authority',
+    aiEmotion: 'Pointing',
+    titleColor: '#FFD400',
+    outlineColor: '#0f172a',
+    badgeColor: '#0d9488',
+    badgeSuggestion: 'FULL GUIDE',
+    customInstruction: 'Clean study desk with open unmarked notebook, warm desk lamp, soft depth',
+  },
+  {
+    id: 'News',
+    label: 'News',
+    niche: 'News',
+    strategy: 'fomo',
+    visualHook: 'circle',
+    expression: 'Shocking Surprise',
+    aiEmotion: 'Shocked',
+    titleColor: '#FFD400',
+    outlineColor: '#000000',
+    badgeColor: '#dc2626',
+    badgeSuggestion: 'BREAKING',
+    customInstruction: 'Crisp studio broadcast backdrop with subtle world map glass depth',
+  },
+  {
+    id: 'Vlog',
+    label: 'Vlog',
+    niche: 'Vlog & Lifestyle',
+    strategy: 'curiosity',
+    visualHook: 'none',
+    expression: 'Warm Enthusiasm',
+    aiEmotion: 'Excited',
+    titleColor: '#FFFFFF',
+    outlineColor: '#0f172a',
+    badgeColor: '#16a34a',
+    badgeSuggestion: 'VLOG',
+    customInstruction: 'Bright golden-hour outdoor lifestyle scene, soft bokeh background',
+  },
+];
+
+const AI_EMOTION_OPTIONS: AiEmotionPreset[] = ['Shocked', 'Pointing', 'Excited'];
 
 const GenerateTool: React.FC = () => {
   const [params, setParams] = useState<GenerationParams>({
@@ -59,7 +200,9 @@ const GenerateTool: React.FC = () => {
     customInstruction: '',
     noText: false,
     aspectRatio: '16:9',
-    expression: 'Intense Curiosity',
+    expression: 'Shocking Surprise',
+    aiPerson: true,
+    aiEmotion: 'Shocked',
     strategy: 'curiosity',
     visualHook: 'none',
     niche: '',
@@ -67,6 +210,10 @@ const GenerateTool: React.FC = () => {
     referenceStyleHint: '',
     additionalImages: [],
   });
+
+  const [activePreset, setActivePreset] = useState<string | null>(null);
+  const badgeAutoFilledRef = useRef(false);
+  const videoTitleRef = useRef<HTMLTextAreaElement>(null);
 
   const [editor, setEditor] = useState<EditorState>(() => createDefaultEditorState());
   const [undoStack, setUndoStack] = useState<EditorState[]>([]);
@@ -127,6 +274,7 @@ const GenerateTool: React.FC = () => {
   const editorRef = useRef<EditorState>(editor);
   editorRef.current = editor;
   const hasManualOverridesRef = useRef(false);
+  const skipAutoEffectRef = useRef(false);
   const variationSeedRef = useRef(0);
   const paramsRef = useRef(params);
   paramsRef.current = params;
@@ -153,6 +301,81 @@ const GenerateTool: React.FC = () => {
     ensureOverlayFontsLoaded().then(() => {
       setFontsLoadedTick((t) => t + 1);
     });
+  }, []);
+
+  // One-time deep-link prefill: ?title=...&overlay=...&aspect=...&niche=... (no auto-generate)
+  const deepLinkAppliedRef = useRef(false);
+  useEffect(() => {
+    if (deepLinkAppliedRef.current || typeof window === 'undefined') return;
+    deepLinkAppliedRef.current = true;
+
+    let rawQuery = window.location.search;
+    if (!rawQuery && window.location.hash.includes('?')) {
+      rawQuery = window.location.hash.slice(window.location.hash.indexOf('?'));
+    }
+    if (!rawQuery) return;
+
+    const sp = new URLSearchParams(rawQuery);
+    const rawTitle = sp.get('title');
+    const rawOverlay = sp.get('overlay');
+    const rawAspect = sp.get('aspect');
+    const rawNiche = sp.get('niche');
+
+    const allowedAspects = ['16:9', '1:1', '9:16', '4:3', '2:1', '3:2'];
+    const matchedAspect = rawAspect && allowedAspects.includes(rawAspect) ? rawAspect : null;
+    const matchedPreset = rawNiche
+      ? NICHE_PRESETS.find(
+          (preset) =>
+            preset.id.toLowerCase() === rawNiche.trim().toLowerCase() ||
+            preset.niche.toLowerCase() === rawNiche.trim().toLowerCase()
+        ) || null
+      : null;
+
+    if (rawTitle === null && rawOverlay === null && !matchedAspect && !matchedPreset) {
+      return;
+    }
+
+    const nextParams: GenerationParams = {
+      ...paramsRef.current,
+      ...(matchedPreset
+        ? {
+            niche: matchedPreset.niche,
+            strategy: matchedPreset.strategy,
+            visualHook: matchedPreset.visualHook,
+            expression: matchedPreset.expression,
+            aiEmotion: matchedPreset.aiEmotion,
+            badgeText: matchedPreset.badgeSuggestion,
+            customInstruction: matchedPreset.customInstruction,
+          }
+        : {}),
+      ...(rawTitle !== null ? { videoTitle: rawTitle.slice(0, 500) } : {}),
+      ...(rawOverlay !== null
+        ? { thumbnailText: rawOverlay.slice(0, 120), noText: false }
+        : {}),
+      ...(matchedAspect ? { aspectRatio: matchedAspect } : {}),
+    };
+
+    if (matchedPreset) {
+      badgeAutoFilledRef.current = true;
+      setActivePreset(matchedPreset.id);
+    }
+
+    paramsRef.current = nextParams;
+    setParams(nextParams);
+
+    if (matchedPreset) {
+      const nextEditor = autoComposeEditorState(nextParams, {
+        hasPerson: false,
+        variationIndex: 0,
+        baseEditor: editorRef.current,
+      });
+      nextEditor.titleColor = matchedPreset.titleColor;
+      nextEditor.outlineColor = matchedPreset.outlineColor;
+      nextEditor.badgeColor = matchedPreset.badgeColor;
+      skipAutoEffectRef.current = true;
+      editorRef.current = nextEditor;
+      setEditor(nextEditor);
+    }
   }, []);
 
   // Load generated background image
@@ -258,6 +481,10 @@ const GenerateTool: React.FC = () => {
   // Automatically re-compose layout when relevant form fields or person cutout change,
   // unless user has manually overridden editor controls (or restored saved history)
   useEffect(() => {
+    if (skipAutoEffectRef.current) {
+      skipAutoEffectRef.current = false;
+      return;
+    }
     if (hasManualOverridesRef.current) return;
     const next = computeAutoLayout(variationSeedRef.current);
     setEditor(next);
@@ -627,8 +854,13 @@ const GenerateTool: React.FC = () => {
   };
 
   const saveResultToHistory = useCallback(
-    async (bgDataUrl: string, editorOverride?: EditorState) => {
+    async (
+      bgDataUrl: string,
+      editorOverride?: EditorState,
+      paramsOverride?: GenerationParams
+    ) => {
       const effectiveEditor = editorOverride ?? editorRef.current;
+      const effectiveParams = paramsOverride ?? paramsRef.current;
       try {
         const canvas = canvasRef.current;
         let compositePreview = bgDataUrl;
@@ -643,14 +875,14 @@ const GenerateTool: React.FC = () => {
           if (img) {
             renderThumbnailCanvas({
               canvas,
-              aspectRatio: params.aspectRatio,
+              aspectRatio: effectiveParams.aspectRatio,
               bgImage: img,
               personImage: personImgElement,
               personIsCutout: activePersonIsCutout,
-              titleText: params.thumbnailText,
-              badgeText: params.badgeText,
-              noText: params.noText,
-              visualHook: params.visualHook,
+              titleText: effectiveParams.thumbnailText,
+              badgeText: effectiveParams.badgeText,
+              noText: effectiveParams.noText,
+              visualHook: effectiveParams.visualHook,
               editor: effectiveEditor,
             });
             compositePreview = await downscaleImageDataUrl(
@@ -679,18 +911,20 @@ const GenerateTool: React.FC = () => {
           personOriginalPhoto: storedOrigPerson,
           personCutoutPhoto: storedCutout,
           params: {
-            videoTitle: params.videoTitle,
-            thumbnailText: params.thumbnailText,
-            badgeText: params.badgeText,
-            customInstruction: params.customInstruction,
-            noText: params.noText,
-            aspectRatio: params.aspectRatio,
-            expression: params.expression,
-            strategy: params.strategy,
-            visualHook: params.visualHook,
-            niche: params.niche,
-            aiModel: params.aiModel,
-            referenceStyleHint: params.referenceStyleHint,
+            videoTitle: effectiveParams.videoTitle,
+            thumbnailText: effectiveParams.thumbnailText,
+            badgeText: effectiveParams.badgeText,
+            customInstruction: effectiveParams.customInstruction,
+            noText: effectiveParams.noText,
+            aspectRatio: effectiveParams.aspectRatio,
+            expression: effectiveParams.expression,
+            aiPerson: effectiveParams.aiPerson,
+            aiEmotion: effectiveParams.aiEmotion,
+            strategy: effectiveParams.strategy,
+            visualHook: effectiveParams.visualHook,
+            niche: effectiveParams.niche,
+            aiModel: effectiveParams.aiModel,
+            referenceStyleHint: effectiveParams.referenceStyleHint,
           },
           editor: effectiveEditor,
         };
@@ -702,7 +936,6 @@ const GenerateTool: React.FC = () => {
     },
     [
       activePersonIsCutout,
-      params,
       personCutoutPhoto,
       personImgElement,
       personOriginalPhoto,
@@ -710,12 +943,12 @@ const GenerateTool: React.FC = () => {
     ]
   );
 
-  const validateBeforeGenerate = () => {
+  const validateBeforeGenerate = (targetParams: GenerationParams = paramsRef.current) => {
     if (isBusy) return false;
     if (
-      !params.videoTitle.trim() &&
-      !params.thumbnailText.trim() &&
-      !params.customInstruction.trim()
+      !targetParams.videoTitle.trim() &&
+      !targetParams.thumbnailText.trim() &&
+      !targetParams.customInstruction.trim()
     ) {
       setError('Please enter a video title, thumbnail text, or custom instruction.');
       return false;
@@ -723,14 +956,21 @@ const GenerateTool: React.FC = () => {
     return true;
   };
 
-  const handleGenerate = async () => {
-    if (!validateBeforeGenerate()) return;
+  const runGeneration = async (
+    overrideParams?: GenerationParams,
+    overrideEditor?: EditorState
+  ) => {
+    const activeParams = overrideParams ?? paramsRef.current;
+    if (!validateBeforeGenerate(activeParams)) return;
 
-    hasManualOverridesRef.current = false;
-    const nextSeed = generatedImage ? (variationSeedRef.current + 1) % 3 : 0;
-    variationSeedRef.current = nextSeed;
-    const autoEditor = computeAutoLayout(nextSeed);
-    setEditor(autoEditor);
+    let autoEditor = overrideEditor;
+    if (!autoEditor) {
+      hasManualOverridesRef.current = false;
+      const nextSeed = generatedImage ? (variationSeedRef.current + 1) % 3 : 0;
+      variationSeedRef.current = nextSeed;
+      autoEditor = computeAutoLayout(nextSeed);
+      setEditor(autoEditor);
+    }
 
     setIsGenerating(true);
     setGenerationStatus('Generating your thumbnail...');
@@ -738,17 +978,136 @@ const GenerateTool: React.FC = () => {
     setShareMessage(null);
 
     try {
-      const result = await generateThumbnail(params);
+      const result = await generateThumbnail(activeParams);
       setVariations([]);
       setActiveVariationId(null);
       setGeneratedImage(result);
-      await saveResultToHistory(result, autoEditor);
+      await saveResultToHistory(result, autoEditor, activeParams);
     } catch (err: any) {
       setError(err?.message || 'Image generation is busy right now. Please try again in a moment.');
     } finally {
       setIsGenerating(false);
       setGenerationStatus(null);
     }
+  };
+
+  const handleApplyNichePreset = (preset: NichePresetConfig) => {
+    pushUndoSnapshot();
+    hasManualOverridesRef.current = false;
+    variationSeedRef.current = 0;
+    setActivePreset(preset.id);
+
+    const canAutoFillBadge =
+      !paramsRef.current.badgeText.trim() || badgeAutoFilledRef.current;
+    const nextBadge = canAutoFillBadge ? preset.badgeSuggestion : paramsRef.current.badgeText;
+    if (canAutoFillBadge) {
+      badgeAutoFilledRef.current = true;
+    }
+
+    const nextParams: GenerationParams = {
+      ...paramsRef.current,
+      niche: preset.niche,
+      strategy: preset.strategy,
+      visualHook: preset.visualHook,
+      expression: preset.expression,
+      aiEmotion: preset.aiEmotion,
+      badgeText: nextBadge,
+      customInstruction: preset.customInstruction,
+    };
+    paramsRef.current = nextParams;
+    setParams(nextParams);
+
+    const personAspect =
+      personImgElement && personImgElement.naturalHeight > 0
+        ? personImgElement.naturalWidth / personImgElement.naturalHeight
+        : undefined;
+    const clearedBase: EditorState = {
+      ...editorRef.current,
+      textStylePreset: undefined,
+      titleGlowColor: undefined,
+    };
+    const nextEditor = autoComposeEditorState(nextParams, {
+      hasPerson: Boolean(activePersonSrc),
+      personAspectRatio: personAspect,
+      variationIndex: 0,
+      baseEditor: clearedBase,
+    });
+    nextEditor.titleColor = preset.titleColor;
+    nextEditor.outlineColor = preset.outlineColor;
+    nextEditor.badgeColor = preset.badgeColor;
+    skipAutoEffectRef.current = true;
+    editorRef.current = nextEditor;
+    setEditor(nextEditor);
+  };
+
+  const handleQuickMode = async () => {
+    if (isBusy) return;
+    if (!paramsRef.current.videoTitle.trim()) {
+      setError('Please enter a Video Title first to run Quick mode.');
+      videoTitleRef.current?.focus();
+      return;
+    }
+
+    const { thumbnailText, badgeText } = deriveQuickModeOverlay(
+      paramsRef.current.videoTitle,
+      paramsRef.current.niche
+    );
+    const shouldSuggestBadge =
+      !paramsRef.current.badgeText.trim() || badgeAutoFilledRef.current;
+    const nextBadge = shouldSuggestBadge ? badgeText : paramsRef.current.badgeText;
+    if (shouldSuggestBadge) {
+      badgeAutoFilledRef.current = true;
+    }
+
+    const nextParams: GenerationParams = {
+      ...paramsRef.current,
+      thumbnailText,
+      badgeText: nextBadge,
+      noText: false,
+      aiPerson: true,
+    };
+
+    hasManualOverridesRef.current = false;
+    variationSeedRef.current = 0;
+    paramsRef.current = nextParams;
+    setParams(nextParams);
+
+    const personAspect =
+      personImgElement && personImgElement.naturalHeight > 0
+        ? personImgElement.naturalWidth / personImgElement.naturalHeight
+        : undefined;
+    const autoEditor = autoComposeEditorState(nextParams, {
+      hasPerson: Boolean(activePersonSrc),
+      personAspectRatio: personAspect,
+      variationIndex: 0,
+      baseEditor: editorRef.current,
+    });
+    skipAutoEffectRef.current = true;
+    editorRef.current = autoEditor;
+    setEditor(autoEditor);
+
+    await runGeneration(nextParams, autoEditor);
+  };
+
+  const handleApplyTextStylePreset = (presetId: TextStylePresetId) => {
+    const preset = TEXT_STYLE_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    updateEditor(
+      (prev) => ({
+        ...prev,
+        textStylePreset: preset.id,
+        titleFont: preset.titleFont,
+        titleColor: preset.titleColor,
+        outlineColor: preset.outlineColor,
+        outlineWidth: preset.outlineWidth,
+        titleGlowColor: preset.titleGlowColor,
+        title: {
+          ...prev.title,
+          size: preset.titleSize,
+        },
+      }),
+      true
+    );
   };
 
   const handleGenerateVariations = async () => {
@@ -810,9 +1169,13 @@ const GenerateTool: React.FC = () => {
     // Preserve saved history transform verbatim instead of auto-recomputing
     hasManualOverridesRef.current = true;
     variationSeedRef.current = 0;
+    setActivePreset(null);
+    badgeAutoFilledRef.current = false;
     setParams((prev) => ({
       ...prev,
       ...entry.params,
+      aiPerson: entry.params.aiPerson ?? true,
+      aiEmotion: entry.params.aiEmotion ?? 'Shocked',
       personPhoto: entry.personCutoutPhoto || entry.personOriginalPhoto,
       referencePhoto: undefined,
       additionalImages: [],
@@ -822,7 +1185,10 @@ const GenerateTool: React.FC = () => {
     setPersonCutoutStatus(entry.personCutoutPhoto ? 'ready' : 'idle');
     setPersonCutoutError(null);
     setUseOriginalPersonFallback(Boolean(!entry.personCutoutPhoto && entry.personOriginalPhoto));
-    setEditor(entry.editor);
+    setEditor({
+      titleFont: 'hind-siliguri',
+      ...entry.editor,
+    });
     setVariations([]);
     setActiveVariationId(null);
     setGeneratedImage(entry.backgroundImage);
@@ -938,6 +1304,34 @@ const GenerateTool: React.FC = () => {
   const selectedBox = elementBoxes.find((b) => b.id === editor.selectedElement);
   const isPortrait = canvasDims.height > canvasDims.width;
 
+  const ctrScore = useMemo(
+    () =>
+      computeCtrScore({
+        thumbnailText: params.thumbnailText,
+        badgeText: params.badgeText,
+        noText: params.noText,
+        hasCutoutPerson: Boolean(activePersonSrc),
+        aiPerson: params.aiPerson,
+        visualHook: params.visualHook,
+        titleColor: editor.titleColor,
+        outlineColor: editor.outlineColor,
+        outlineWidth: editor.outlineWidth,
+        isTextTooSmall,
+      }),
+    [
+      params.thumbnailText,
+      params.badgeText,
+      params.noText,
+      activePersonSrc,
+      params.aiPerson,
+      params.visualHook,
+      editor.titleColor,
+      editor.outlineColor,
+      editor.outlineWidth,
+      isTextTooSmall,
+    ]
+  );
+
   const feedLargeW = isPortrait ? 180 : 320;
   const feedLargeH = Math.round((feedLargeW * canvasDims.height) / canvasDims.width);
   const feedSmallW = isPortrait ? 94 : 168;
@@ -952,7 +1346,7 @@ const GenerateTool: React.FC = () => {
             Free AI Thumbnail Generator
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Create high-converting YouTube &amp; social thumbnails in seconds — free with no account required.
+            Create high-converting YouTube &amp; social thumbnails in seconds — free with no account required (uses shared free Cloudflare capacity; may be busy at peak times).
           </p>
         </div>
       </div>
@@ -1107,7 +1501,7 @@ const GenerateTool: React.FC = () => {
               {generatedImage && (
                 <button
                   type="button"
-                  onClick={handleGenerate}
+                  onClick={() => runGeneration()}
                   disabled={isBusy}
                   className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 px-4 py-2.5 rounded-xl font-bold text-sm flex items-center hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                 >
@@ -1126,6 +1520,64 @@ const GenerateTool: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {/* CTR / Readability Score Panel */}
+          <section
+            aria-label="CTR score"
+            className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <TrendingUp className="w-4 h-4 text-brand" />
+                <h2 className="text-xs font-bold text-slate-900 dark:text-white">CTR score</h2>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  (Estimate only, not a guarantee)
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`text-xs font-extrabold px-2 py-0.5 rounded-md ${
+                    ctrScore.score >= 80
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      : ctrScore.score >= 58
+                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                        : 'bg-orange-500/15 text-orange-600 dark:text-orange-400'
+                  }`}
+                >
+                  {ctrScore.tier}
+                </span>
+                <span className="text-sm font-black text-slate-900 dark:text-white tabular-nums">
+                  {ctrScore.score}/100
+                </span>
+              </div>
+            </div>
+            <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  ctrScore.score >= 80
+                    ? 'bg-brand'
+                    : ctrScore.score >= 58
+                      ? 'bg-amber-500'
+                      : 'bg-orange-500'
+                }`}
+                style={{ width: `${ctrScore.score}%` }}
+              />
+            </div>
+            {ctrScore.tips.length > 0 ? (
+              <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
+                {ctrScore.tips.map((tip) => (
+                  <li key={tip} className="flex items-start gap-1.5">
+                    <span className="text-brand font-bold">•</span>
+                    <span>{tip}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+                Strong hierarchy: punchy overlay, crisp contrast, clear subject, and balanced framing.
+              </p>
+            )}
+          </section>
 
           {shareMessage && !isBusy && (
             <div
@@ -1276,7 +1728,7 @@ const GenerateTool: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={handleGenerate}
+                  onClick={() => runGeneration()}
                   disabled={isBusy}
                   className="px-3 py-1.5 rounded-lg text-xs font-bold bg-brand/10 text-brand border border-brand/20 hover:bg-brand/20 disabled:opacity-50 flex items-center gap-1.5 transition-colors"
                 >
@@ -1425,98 +1877,167 @@ const GenerateTool: React.FC = () => {
               </div>
             </div>
 
-            {/* Colours & Outline */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-1 border-t border-slate-100 dark:border-slate-800">
+            {/* Text Style Presets & Font Selector */}
+            <div className="space-y-3 pt-1 border-t border-slate-100 dark:border-slate-800">
               <div>
-                <label
-                  htmlFor="editor-title-color"
-                  className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  Title colour
-                </label>
-                <input
-                  id="editor-title-color"
-                  type="color"
-                  value={editor.titleColor}
-                  onChange={(e) =>
-                    updateEditor(
-                      (prev) => ({ ...prev, titleColor: e.target.value }),
-                      false,
-                      'title-color'
-                    )
-                  }
-                  className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent cursor-pointer"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="editor-outline-color"
-                  className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  Outline colour
-                </label>
-                <input
-                  id="editor-outline-color"
-                  type="color"
-                  value={editor.outlineColor}
-                  onChange={(e) =>
-                    updateEditor(
-                      (prev) => ({ ...prev, outlineColor: e.target.value }),
-                      false,
-                      'outline-color'
-                    )
-                  }
-                  className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent cursor-pointer"
-                />
-              </div>
-
-              <div>
-                <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                  <label htmlFor="editor-outline-width">Outline width</label>
-                  <span className="text-slate-500">{editor.outlineWidth}px</span>
+                <span className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
+                  Text style
+                </span>
+                <div className="flex flex-wrap gap-2" role="group" aria-label="Text style">
+                  {TEXT_STYLE_PRESETS.map((preset) => {
+                    const active = editor.textStylePreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => handleApplyTextStylePreset(preset.id)}
+                        aria-pressed={active}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors border ${
+                          active
+                            ? 'bg-brand text-white border-brand'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-brand'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
                 </div>
-                <input
-                  id="editor-outline-width"
-                  type="range"
-                  min={0}
-                  max={16}
-                  step={1}
-                  value={editor.outlineWidth}
-                  onChange={(e) =>
-                    updateEditor(
-                      (prev) => ({ ...prev, outlineWidth: Number(e.target.value) }),
-                      false,
-                      'outline-width'
-                    )
-                  }
-                  className="w-full accent-[#16a34a] cursor-pointer mt-1"
-                />
               </div>
 
-              {params.badgeText.trim().length > 0 && (
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 pt-1">
+                <div className="sm:col-span-2 lg:col-span-1">
                   <label
-                    htmlFor="editor-badge-color"
+                    htmlFor="editor-title-font"
                     className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
                   >
-                    Badge colour
+                    Font
                   </label>
-                  <input
-                    id="editor-badge-color"
-                    type="color"
-                    value={editor.badgeColor}
+                  <select
+                    id="editor-title-font"
+                    value={editor.titleFont || 'hind-siliguri'}
                     onChange={(e) =>
                       updateEditor(
-                        (prev) => ({ ...prev, badgeColor: e.target.value }),
+                        (prev) => ({
+                          ...prev,
+                          titleFont: e.target.value as TitleFontId,
+                        }),
+                        true
+                      )
+                    }
+                    className="w-full h-9 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 text-xs font-semibold text-slate-900 dark:text-white focus:border-brand focus:ring-1 focus:ring-brand outline-none"
+                  >
+                    {FONT_CHOICES.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="editor-title-color"
+                    className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Title colour
+                  </label>
+                  <input
+                    id="editor-title-color"
+                    type="color"
+                    value={editor.titleColor}
+                    onChange={(e) =>
+                      updateEditor(
+                        (prev) => ({
+                          ...prev,
+                          titleColor: e.target.value,
+                          textStylePreset: undefined,
+                        }),
                         false,
-                        'badge-color'
+                        'title-color'
                       )
                     }
                     className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent cursor-pointer"
                   />
                 </div>
-              )}
+
+                <div>
+                  <label
+                    htmlFor="editor-outline-color"
+                    className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Outline colour
+                  </label>
+                  <input
+                    id="editor-outline-color"
+                    type="color"
+                    value={editor.outlineColor}
+                    onChange={(e) =>
+                      updateEditor(
+                        (prev) => ({
+                          ...prev,
+                          outlineColor: e.target.value,
+                          textStylePreset: undefined,
+                        }),
+                        false,
+                        'outline-color'
+                      )
+                    }
+                    className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent cursor-pointer"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                    <label htmlFor="editor-outline-width">Outline width</label>
+                    <span className="text-slate-500">{editor.outlineWidth}px</span>
+                  </div>
+                  <input
+                    id="editor-outline-width"
+                    type="range"
+                    min={0}
+                    max={16}
+                    step={1}
+                    value={editor.outlineWidth}
+                    onChange={(e) =>
+                      updateEditor(
+                        (prev) => ({
+                          ...prev,
+                          outlineWidth: Number(e.target.value),
+                          textStylePreset: undefined,
+                        }),
+                        false,
+                        'outline-width'
+                      )
+                    }
+                    className="w-full accent-[#16a34a] cursor-pointer mt-1"
+                  />
+                </div>
+
+                {params.badgeText.trim().length > 0 && (
+                  <div>
+                    <label
+                      htmlFor="editor-badge-color"
+                      className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      Badge colour
+                    </label>
+                    <input
+                      id="editor-badge-color"
+                      type="color"
+                      value={editor.badgeColor}
+                      onChange={(e) =>
+                        updateEditor(
+                          (prev) => ({ ...prev, badgeColor: e.target.value }),
+                          false,
+                          'badge-color'
+                        )
+                      }
+                      className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent cursor-pointer"
+                    />
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Person Cutout Controls (when a person photo is uploaded) */}
@@ -1858,6 +2379,37 @@ const GenerateTool: React.FC = () => {
             </h2>
 
             <div className="space-y-4">
+              {/* One-Click Niche Presets */}
+              <div>
+                <span className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
+                  One-click niche presets
+                </span>
+                <div
+                  className="flex flex-wrap gap-1.5"
+                  role="group"
+                  aria-label="One-click niche presets"
+                >
+                  {NICHE_PRESETS.map((preset) => {
+                    const isActive = activePreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => handleApplyNichePreset(preset)}
+                        aria-pressed={isActive}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors border ${
+                          isActive
+                            ? 'bg-brand text-white border-brand'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-brand'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Video Title */}
               <div>
                 <label
@@ -1867,9 +2419,11 @@ const GenerateTool: React.FC = () => {
                   Video Title
                 </label>
                 <textarea
+                  ref={videoTitleRef}
                   id="video-title"
                   className={`w-full p-3 bg-slate-50 dark:bg-slate-800 border rounded-xl text-sm text-slate-900 dark:text-white focus:ring-1 outline-none transition-colors min-h-[80px] resize-none ${
-                    !params.videoTitle.trim() && error?.includes('enter a video title')
+                    !params.videoTitle.trim() &&
+                    (error?.includes('enter a video title') || error?.includes('Video Title'))
                       ? 'border-red-500 focus:border-red-500 focus:ring-red-500'
                       : 'border-slate-200 dark:border-slate-700 focus:border-brand focus:ring-brand'
                   }`}
@@ -1878,8 +2432,19 @@ const GenerateTool: React.FC = () => {
                   maxLength={500}
                   onChange={(e) => setParams((p) => ({ ...p, videoTitle: e.target.value }))}
                 />
-                <div className="text-right text-[10px] text-slate-400 mt-1">
-                  {params.videoTitle.length}/500
+                <div className="mt-1.5 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={handleQuickMode}
+                    className="px-3 py-1.5 rounded-lg bg-brand/10 text-brand border border-brand/25 text-xs font-bold hover:bg-brand/20 transition-colors flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    Quick mode — Quick generate
+                  </button>
+                  <span className="text-[10px] text-slate-400">
+                    {params.videoTitle.length}/500
+                  </span>
                 </div>
               </div>
 
@@ -1944,6 +2509,60 @@ const GenerateTool: React.FC = () => {
                 </div>
               </div>
 
+              {/* AI Person Toggle + Emotion Presets */}
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <label
+                      htmlFor="ai-person-toggle"
+                      className="text-xs font-bold text-slate-800 dark:text-slate-200 cursor-pointer select-none flex items-center gap-1.5"
+                    >
+                      <UserCheck className="w-3.5 h-3.5 text-brand" />
+                      AI person
+                    </label>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {hasPersonAttached
+                        ? 'Your uploaded subject photo is active and replaces the AI person.'
+                        : 'No photo needed — AI adds a person. Upload your own below to replace it.'}
+                    </p>
+                  </div>
+                  <input
+                    id="ai-person-toggle"
+                    type="checkbox"
+                    checked={params.aiPerson}
+                    onChange={(e) =>
+                      setParams((p) => ({ ...p, aiPerson: e.target.checked }))
+                    }
+                    className="h-4 w-4 mt-0.5 accent-[#16a34a] rounded cursor-pointer shrink-0"
+                  />
+                </div>
+
+                {params.aiPerson && !hasPersonAttached && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    {AI_EMOTION_OPTIONS.map((emotion) => {
+                      const selected = params.aiEmotion === emotion;
+                      return (
+                        <button
+                          key={emotion}
+                          type="button"
+                          onClick={() =>
+                            setParams((p) => ({ ...p, aiEmotion: emotion }))
+                          }
+                          aria-pressed={selected}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors border ${
+                            selected
+                              ? 'bg-brand text-white border-brand'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-brand'
+                          }`}
+                        >
+                          {emotion}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {/* Aspect Ratio */}
               <div>
                 <label
@@ -1972,7 +2591,7 @@ const GenerateTool: React.FC = () => {
                 <button
                   type="button"
                   disabled={isBusy}
-                  onClick={handleGenerate}
+                  onClick={() => runGeneration()}
                   className="w-full py-4 bg-brand text-white rounded-xl font-bold text-sm hover:bg-brand-hover transition-all shadow-custom flex items-center justify-center disabled:opacity-70 disabled:cursor-not-allowed"
                 >
                   {isGenerating ? (
@@ -2013,7 +2632,7 @@ const GenerateTool: React.FC = () => {
                   <div>
                     <button
                       type="button"
-                      onClick={handleGenerate}
+                      onClick={() => runGeneration()}
                       disabled={isBusy}
                       className="px-3 py-1.5 bg-red-600 text-white rounded-lg font-bold hover:bg-red-700 transition-colors"
                     >
@@ -2072,7 +2691,10 @@ const GenerateTool: React.FC = () => {
                     className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:border-brand focus:ring-1 focus:ring-brand outline-none transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     placeholder="e.g., NEW, 2026, নতুন ভিডিও..."
                     value={params.badgeText}
-                    onChange={(e) => setParams((p) => ({ ...p, badgeText: e.target.value }))}
+                    onChange={(e) => {
+                      badgeAutoFilledRef.current = false;
+                      setParams((p) => ({ ...p, badgeText: e.target.value }));
+                    }}
                   />
                 </div>
 
@@ -2174,15 +2796,21 @@ const GenerateTool: React.FC = () => {
                   <select
                     id="content-niche"
                     value={params.niche || ''}
-                    onChange={(e) => setParams((p) => ({ ...p, niche: e.target.value }))}
+                    onChange={(e) => {
+                      setActivePreset(null);
+                      setParams((p) => ({ ...p, niche: e.target.value }));
+                    }}
                     className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm font-medium text-slate-900 dark:text-white focus:border-brand focus:ring-1 focus:ring-brand outline-none"
                   >
                     <option value="">General Viral</option>
+                    <option value="Movie">Movie / Cinema</option>
                     <option value="Gaming">Gaming / Esports</option>
                     <option value="Finance & Crypto">Finance &amp; Crypto</option>
                     <option value="Tech Review">Tech Review</option>
+                    <option value="Cooking">Cooking / Food</option>
                     <option value="Vlog & Lifestyle">Vlog &amp; Lifestyle</option>
                     <option value="Educational & Documentary">Educational &amp; Documentary</option>
+                    <option value="News">News / Breaking</option>
                     <option value="Drama & Storytime">Drama &amp; Storytime</option>
                   </select>
                 </div>
@@ -2202,7 +2830,7 @@ const GenerateTool: React.FC = () => {
                     className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm font-medium text-slate-900 dark:text-white focus:border-brand focus:ring-1 focus:ring-brand outline-none"
                   >
                     <option value="cloudflare-flux-1-schnell">
-                      Cloudflare FLUX.1 Schnell (Free)
+                      Cloudflare FLUX.1 Schnell (Free shared capacity)
                     </option>
                   </select>
                 </div>

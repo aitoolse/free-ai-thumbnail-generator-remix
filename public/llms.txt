@@ -1,0 +1,41 @@
+# Free AI Thumbnail Generator
+
+Live app: https://ai-thumbnail-generator.aitoolse.com
+
+## Key Honesty Rule
+Returned AI images are **text-free background plates only**. Exact overlay text (including Bangla Unicode) is **NOT baked into the returned image** (`overlayBakedIn: false`). Always share or open `deepLinkUrl` so the user can apply the exact overlay text on the UI canvas and download at 1280x720 (16:9) or the chosen aspect ratio dimensions.
+
+## Discovery
+- MCP manifest: https://ai-thumbnail-generator.aitoolse.com/mcp.json
+- OpenAPI 3.1 spec: https://ai-thumbnail-generator.aitoolse.com/openapi.json
+- llms.txt: https://ai-thumbnail-generator.aitoolse.com/llms.txt
+
+## Endpoints
+- MCP (Stateless JSON-RPC 2.0): POST https://ai-thumbnail-generator.aitoolse.com/api/mcp
+  - Methods: `server/discover`, `initialize`, `ping`, `tools/list`, `tools/call`, `notifications/initialized` (202 empty)
+  - Tools:
+    - `generate_thumbnail_spec`: deterministic, no image generation, works even if image generation is unavailable
+    - `generate_thumbnail`: returns real text-free AI background image + spec + `deepLinkUrl`
+- REST: POST https://ai-thumbnail-generator.aitoolse.com/api/v1/generate
+  - Same inputs as `generate_thumbnail`; returns `{ ok, mimeType, imageDataUrl, spec, overlayBakedIn: false, deepLinkUrl }`
+
+## Inputs
+- `videoTitle` (string, required, max 500)
+- `overlayText` (string, optional, max 100, exact Unicode/Bangla preserved)
+- `aspectRatio` (`16:9` | `1:1` | `9:16` | `4:3` | `2:1` | `3:2`, default `16:9`)
+- `nichePreset` (`Movie` | `Finance` | `Tech` | `Gaming` | `Cooking` | `Education` | `News` | `Vlog`, optional)
+- `aiPerson` (boolean, default `true`)
+- `expression` (`Shocked` | `Pointing` | `Excited`, optional)
+- `textStyle` (`bold-pop` | `clean-modern` | `neon-glow` | `bangla-bold` | `outline-heavy`, optional)
+- `font` (`hind-siliguri` | `anton` | `bebas-neue` | `oswald` | `poppins`, default `hind-siliguri`)
+- `badgeText` (string, optional, max 40)
+
+## Deep-Link Prefill
+`https://ai-thumbnail-generator.aitoolse.com/?title=...&overlay=...&aspect=...&niche=...`
+Prefills the video title, overlay text, aspect ratio, and niche preset on load without auto-generating.
+
+## Safety & Limits
+- Image generation rate limit: 5 requests / 10 minutes / IP (shared across MCP `generate_thumbnail` and REST `POST /api/v1/generate`)
+- Spec rate limit: 30 requests / 10 minutes / IP
+- Request body cap: 2MB (413 Payload Too Large)
+- CORS enabled (`*`, OPTIONS 204)

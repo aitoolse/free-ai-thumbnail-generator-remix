@@ -1,0 +1,20 @@
+{
+  "name": "ai-thumbnail-generator",
+  "version": "1.0.0",
+  "protocolVersion": "2025-03-26",
+  "endpoint": "https://ai-thumbnail-generator.aitoolse.com/api/mcp",
+  "restEndpoint": "https://ai-thumbnail-generator.aitoolse.com/api/v1/generate",
+  "openapi": "https://ai-thumbnail-generator.aitoolse.com/openapi.json",
+  "llms": "https://ai-thumbnail-generator.aitoolse.com/llms.txt",
+  "overlayNote": "Overlay text (including Bangla) is NOT baked into returned AI background images. Use deepLinkUrl to open the UI canvas with inputs prefilled to apply and download at 1280x720 (or selected aspect ratio dimensions).",
+  "tools": [
+    {
+      "name": "generate_thumbnail_spec",
+      "description": "Deterministic, no image generation. Returns a text-free AI background prompt, overlay styling spec, exact canvas dimensions (1280x720 for 16:9), and a deepLinkUrl opening the UI with inputs prefilled."
+    },
+    {
+      "name": "generate_thumbnail",
+      "description": "Generates a real text-free AI thumbnail background image plus spec and deepLinkUrl. Exact overlay text (e.g. Bangla) is NOT baked into the returned image; open deepLinkUrl in the UI canvas to apply and download."
+    }
+  ]
+}

@@ -1,0 +1,321 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Free AI Thumbnail Generator — MCP & REST API",
+    "version": "1.0.0",
+    "description": "Stateless MCP JSON-RPC 2.0 endpoint (/api/mcp) and REST generation endpoint (/api/v1/generate). Key honesty rule: exact overlay text (including Bangla) is NOT baked into returned AI background images. Responses always return a deepLinkUrl opening the UI canvas with inputs prefilled so users can apply and download at 1280x720 (16:9) or the chosen aspect ratio dimensions."
+  },
+  "servers": [
+    {
+      "url": "https://ai-thumbnail-generator.aitoolse.com",
+      "description": "Production"
+    }
+  ],
+  "paths": {
+    "/api/mcp": {
+      "post": {
+        "operationId": "callMcp",
+        "summary": "Stateless MCP JSON-RPC 2.0 endpoint",
+        "description": "Supports server/discover, initialize, ping, tools/list, tools/call (generate_thumbnail_spec and generate_thumbnail), and notifications/initialized (returns 202 empty). Rate limits: 30 spec requests / 10 min / IP, 5 generation requests / 10 min / IP (shared with /api/v1/generate). Body cap: 2MB.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonRpcRequest"
+              },
+              "examples": {
+                "generateSpec": {
+                  "summary": "Call generate_thumbnail_spec (no image generation)",
+                  "value": {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                      "name": "generate_thumbnail_spec",
+                      "arguments": {
+                        "videoTitle": "simple home cooking tips",
+                        "overlayText": "সহজ রান্না",
+                        "aspectRatio": "16:9",
+                        "nichePreset": "Cooking"
+                      }
+                    }
+                  }
+                },
+                "generateImage": {
+                  "summary": "Call generate_thumbnail (real AI background image)",
+                  "value": {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                      "name": "generate_thumbnail",
+                      "arguments": {
+                        "videoTitle": "simple home cooking tips",
+                        "overlayText": "সহজ রান্না",
+                        "aspectRatio": "16:9"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-RPC 2.0 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonRpcResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted (empty body) for notifications/initialized"
+          },
+          "400": {
+            "description": "JSON parse error (-32700) or invalid JSON-RPC request (-32600)"
+          },
+          "405": {
+            "description": "Method not allowed (GET returns JSON endpoint info)"
+          },
+          "413": {
+            "description": "Request body exceeds 2MB cap"
+          },
+          "429": {
+            "description": "Rate limit exceeded (includes Retry-After header)"
+          }
+        }
+      }
+    },
+    "/api/v1/generate": {
+      "post": {
+        "operationId": "generateThumbnailRest",
+        "summary": "Generate text-free AI thumbnail background image + spec",
+        "description": "Returns a real AI-generated background image without text, plus the full thumbnail spec, overlayBakedIn: false, and deepLinkUrl for applying exact overlay text (including Bangla) in the UI canvas. Rate limit: 5 requests / 10 min / IP (shared with MCP generate_thumbnail). Body cap: 2MB.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThumbnailInput"
+              },
+              "example": {
+                "videoTitle": "simple home cooking tips",
+                "overlayText": "সহজ রান্না",
+                "aspectRatio": "16:9"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Real AI background image generated successfully",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestGenerateSuccess"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid JSON or input validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestGenerateError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds 2MB cap"
+          },
+          "429": {
+            "description": "Rate limit exceeded (includes Retry-After header)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestGenerateError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server image generation service not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestGenerateError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Upstream image generation unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestGenerateError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ThumbnailInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["videoTitle"],
+        "properties": {
+          "videoTitle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "overlayText": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "Exact Unicode/Bangla overlay text preserved for UI canvas rendering (not baked into AI image)."
+          },
+          "aspectRatio": {
+            "type": "string",
+            "enum": ["16:9", "1:1", "9:16", "4:3", "2:1", "3:2"],
+            "default": "16:9"
+          },
+          "nichePreset": {
+            "type": "string",
+            "enum": ["Movie", "Finance", "Tech", "Gaming", "Cooking", "Education", "News", "Vlog"]
+          },
+          "aiPerson": {
+            "type": "boolean",
+            "default": true
+          },
+          "expression": {
+            "type": "string",
+            "enum": ["Shocked", "Pointing", "Excited"]
+          },
+          "textStyle": {
+            "type": "string",
+            "enum": ["bold-pop", "clean-modern", "neon-glow", "bangla-bold", "outline-heavy"]
+          },
+          "font": {
+            "type": "string",
+            "enum": ["hind-siliguri", "anton", "bebas-neue", "oswald", "poppins"],
+            "default": "hind-siliguri"
+          },
+          "badgeText": {
+            "type": "string",
+            "maxLength": 40
+          }
+        }
+      },
+      "ThumbnailSpec": {
+        "type": "object",
+        "properties": {
+          "ok": { "type": "boolean" },
+          "tool": { "type": "string" },
+          "videoTitle": { "type": "string" },
+          "overlayText": { "type": "string" },
+          "aspectRatio": { "type": "string" },
+          "width": { "type": "integer" },
+          "height": { "type": "integer" },
+          "nichePreset": { "type": "string" },
+          "aiPerson": { "type": "boolean" },
+          "expression": { "type": "string" },
+          "backgroundPrompt": { "type": "string" },
+          "overlay": {
+            "type": "object",
+            "properties": {
+              "text": { "type": "string" },
+              "font": { "type": "string" },
+              "fontId": { "type": "string" },
+              "textStyle": { "type": "string" },
+              "badgeText": { "type": "string" },
+              "titleColour": { "type": "string" },
+              "outlineColour": { "type": "string" },
+              "outlineWidth": { "type": "integer" },
+              "badgeColour": { "type": "string" },
+              "position": { "type": "object" }
+            }
+          },
+          "deepLinkUrl": { "type": "string", "format": "uri" },
+          "note": { "type": "string" }
+        }
+      },
+      "RestGenerateSuccess": {
+        "type": "object",
+        "required": ["ok", "mimeType", "imageDataUrl", "spec", "overlayBakedIn", "deepLinkUrl"],
+        "properties": {
+          "ok": { "type": "boolean", "const": true },
+          "mimeType": { "type": "string", "enum": ["image/png", "image/jpeg", "image/webp"] },
+          "imageDataUrl": { "type": "string" },
+          "spec": { "$ref": "#/components/schemas/ThumbnailSpec" },
+          "overlayBakedIn": { "type": "boolean", "const": false },
+          "deepLinkUrl": { "type": "string", "format": "uri" }
+        }
+      },
+      "RestGenerateError": {
+        "type": "object",
+        "required": ["ok", "error"],
+        "properties": {
+          "ok": { "type": "boolean", "const": false },
+          "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+              "code": { "type": "string" },
+              "message": { "type": "string" }
+            }
+          },
+          "spec": { "$ref": "#/components/schemas/ThumbnailSpec" },
+          "deepLinkUrl": { "type": "string", "format": "uri" }
+        }
+      },
+      "JsonRpcRequest": {
+        "type": "object",
+        "required": ["jsonrpc", "method"],
+        "properties": {
+          "jsonrpc": { "type": "string", "const": "2.0" },
+          "id": { "type": ["string", "integer", "null"] },
+          "method": {
+            "type": "string",
+            "enum": [
+              "server/discover",
+              "initialize",
+              "ping",
+              "tools/list",
+              "tools/call",
+              "notifications/initialized"
+            ]
+          },
+          "params": { "type": "object" }
+        }
+      },
+      "JsonRpcResponse": {
+        "type": "object",
+        "required": ["jsonrpc", "id"],
+        "properties": {
+          "jsonrpc": { "type": "string", "const": "2.0" },
+          "id": { "type": ["string", "integer", "null"] },
+          "result": { "type": "object" },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": { "type": "integer" },
+              "message": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

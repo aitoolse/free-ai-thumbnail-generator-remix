@@ -2,10 +2,42 @@ import express from "express";
 import { createServer as createViteServer } from "vite";
 import path from "path";
 import { handleGenerateThumbnailRequest } from "./lib/cloudflareThumbnail.js";
+import { handleMcpHttp, handleRestGenerateHttp } from "./lib/mcp-core.js";
 
 async function startServer() {
   const app = express();
   const PORT = 3000;
+
+  // MCP JSON-RPC 2.0 & REST v1 routes (raw body cap & error handling shared with Vercel)
+  app.all("/api/mcp", async (req, res) => {
+    try {
+      await handleMcpHttp(req, res, process.env);
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32603, message: "Internal error" },
+        });
+      }
+    }
+  });
+
+  app.all("/api/v1/generate", async (req, res) => {
+    try {
+      await handleRestGenerateHttp(req, res, process.env);
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).json({
+          ok: false,
+          error: {
+            code: "INTERNAL_ERROR",
+            message: "Image generation is busy right now. Please try again in a moment.",
+          },
+        });
+      }
+    }
+  });
 
   app.use(express.json({ limit: "2mb" }));
 

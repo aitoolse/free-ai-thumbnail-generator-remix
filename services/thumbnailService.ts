@@ -12,6 +12,8 @@ export const generateThumbnail = async (params: GenerationParams): Promise<strin
       customInstruction: params.customInstruction,
       noText: params.noText,
       aspectRatio: params.aspectRatio,
+      aiPerson: params.aiPerson,
+      aiEmotion: params.aiEmotion,
       expression: params.expression,
       strategy: params.strategy,
       visualHook: params.visualHook,

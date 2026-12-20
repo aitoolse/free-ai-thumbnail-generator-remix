@@ -2,6 +2,7 @@ import React from 'react';
 import { HashRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
+import ConnectSection from './components/ConnectSection';
 import GenerateTool from './pages/GenerateTool';
 
 const App: React.FC = () => {
@@ -17,6 +18,7 @@ const App: React.FC = () => {
           </Routes>
         </main>
         <Footer />
+        <ConnectSection />
       </div>
     </Router>
   );
